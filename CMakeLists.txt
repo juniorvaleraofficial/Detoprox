@@ -12,6 +12,9 @@ find_package(Threads REQUIRED)
 
 add_executable(dpx src/main.cpp)
 target_link_libraries(dpx PRIVATE SQLite::SQLite3 Threads::Threads)
+if(WIN32)
+  target_link_libraries(dpx PRIVATE ws2_32 bcrypt)
+endif()
 target_compile_options(dpx PRIVATE -Wall -Wextra)
 
 add_executable(test_core tests/test_core.cpp)

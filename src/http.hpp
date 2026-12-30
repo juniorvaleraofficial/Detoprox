@@ -1,20 +1,16 @@
-// Detoprox — servidor HTTP/1.1 (POSIX): hilos, límites, timeouts, lectura completa del cuerpo.
+// Detoprox — servidor HTTP/1.1 multiplataforma (POSIX / Windows): hilos, límites, timeouts, lectura completa del cuerpo.
 #pragma once
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "platform.hpp"
 
 namespace dpx {
 
@@ -49,9 +45,11 @@ inline std::string urlDecode(const std::string& s) {
 inline const char* statusText(int c) {
   switch (c) {
     case 200: return "OK"; case 201: return "Created"; case 204: return "No Content";
-    case 400: return "Bad Request"; case 404: return "Not Found"; case 405: return "Method Not Allowed";
+    case 400: return "Bad Request"; case 401: return "Unauthorized"; case 403: return "Forbidden";
+    case 404: return "Not Found"; case 405: return "Method Not Allowed";
     case 408: return "Request Timeout"; case 409: return "Conflict"; case 411: return "Length Required";
-    case 413: return "Payload Too Large"; case 422: return "Unprocessable Entity"; case 431: return "Request Header Fields Too Large";
+    case 413: return "Payload Too Large"; case 422: return "Unprocessable Entity";
+    case 429: return "Too Many Requests"; case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error"; case 501: return "Not Implemented"; case 503: return "Service Unavailable";
     default: return "OK";
   }
@@ -68,78 +66,89 @@ class HttpServer {
   explicit HttpServer(Handler h) : handler_(std::move(h)) {}
 
   bool listen(const std::string& host, int port, std::string& err) {
-    signal(SIGPIPE, SIG_IGN);
+    if (!dpxEnsureWinsock().ok) { err = "no se pudo inicializar Winsock"; return false; }
+    dpxIgnoreSigpipe();
     fd_ = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd_ < 0) { err = std::strerror(errno); return false; }
+    if (fd_ == DPX_INVALID_SOCK) { err = dpxLastSockErr(); return false; }
     int one = 1;
-    setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof one);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)port);
-    if (inet_pton(AF_INET, host.c_str(), &a.sin_addr) != 1) { err = "dirección inválida '" + host + "'"; return false; }
-    if (bind(fd_, (sockaddr*)&a, sizeof a) < 0) { err = std::string("no se pudo usar el puerto ") + std::to_string(port) + ": " + std::strerror(errno); return false; }
-    if (::listen(fd_, 128) < 0) { err = std::strerror(errno); return false; }
+    if (inet_pton(AF_INET, host.c_str(), &a.sin_addr) != 1) { err = "dirección inválida '" + host + "'"; dpxCloseSock(fd_); fd_ = DPX_INVALID_SOCK; return false; }
+    if (bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) < 0) {
+      err = std::string("no se pudo usar el puerto ") + std::to_string(port) + ": " + dpxLastSockErr();
+      dpxCloseSock(fd_); fd_ = DPX_INVALID_SOCK; return false;
+    }
+    if (::listen(fd_, 128) < 0) { err = dpxLastSockErr(); dpxCloseSock(fd_); fd_ = DPX_INVALID_SOCK; return false; }
     return true;
   }
 
   // Bloquea hasta que stop() sea llamado.
   void run() {
     while (!stop_) {
+#ifdef _WIN32
+      WSAPOLLFD p{fd_, POLLIN, 0};
+#else
       pollfd p{fd_, POLLIN, 0};
-      if (poll(&p, 1, 250) <= 0) continue;
+#endif
+      if (dpxPoll(&p, 1, 250) <= 0) continue;
       sockaddr_in pa{};
       socklen_t pl = sizeof pa;
-      int c = accept(fd_, (sockaddr*)&pa, &pl);
-      if (c < 0) continue;
-      if (active_ >= maxConnections) { send503(c); close(c); continue; }
+      dpx_sock_t c = accept(fd_, reinterpret_cast<sockaddr*>(&pa), &pl);
+      if (c == DPX_INVALID_SOCK) continue;
+      dpxEnableNoSigpipe(c);
+      if (active_ >= maxConnections) { send503(c); dpxCloseSock(c); continue; }
       active_++;
       char ip[INET_ADDRSTRLEN] = "?";
       inet_ntop(AF_INET, &pa.sin_addr, ip, sizeof ip);
       std::string peer = ip;
       std::thread([this, c, peer] { serve(c, peer); lingerClose(c); active_--; }).detach();
     }
-    close(fd_);
-    for (int i = 0; i < 40 && active_ > 0; i++) usleep(50000);
+    if (fd_ != DPX_INVALID_SOCK) { dpxCloseSock(fd_); fd_ = DPX_INVALID_SOCK; }
+    for (int i = 0; i < 40 && active_ > 0; i++) dpxSleepMs(50);
   }
   void stop() { stop_ = true; }
 
  private:
   Handler handler_;
-  int fd_ = -1;
+  dpx_sock_t fd_ = DPX_INVALID_SOCK;
   std::atomic<bool> stop_{false};
   std::atomic<int> active_{0};
 
   // Cierre ordenado: avisa fin de escritura y descarta lo que el cliente aún envíe (evita RST antes de que lea el 413/400).
-  static void lingerClose(int fd) {
-    shutdown(fd, SHUT_WR);
-    timeval tv{1, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  static void lingerClose(dpx_sock_t fd) {
+    dpxShutdownWrite(fd);
+    dpxSetSockTimeout(fd, SO_RCVTIMEO, 1);
     char tmp[8192];
     size_t drained = 0;
     while (drained < (8u << 20)) {
-      ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+      auto n = dpxRecv(fd, tmp, sizeof tmp);
       if (n <= 0) break;
       drained += (size_t)n;
     }
-    close(fd);
+    dpxCloseSock(fd);
   }
 
-  static void sendAll(int fd, const std::string& d) {
+  static void sendAll(dpx_sock_t fd, const std::string& d) {
     size_t off = 0;
     while (off < d.size()) {
-      ssize_t n = send(fd, d.data() + off, d.size() - off, MSG_NOSIGNAL);
+      auto n = dpxSend(fd, d.data() + off, d.size() - off);
       if (n <= 0) return;
       off += (size_t)n;
     }
   }
-  void send503(int fd) { Response r; r.status = 503; r.ctype = "text/plain"; r.body = "busy"; write(fd, r); }
+  void send503(dpx_sock_t fd) { Response r; r.status = 503; r.ctype = "text/plain"; r.body = "busy"; write(fd, r); }
 
-  void write(int fd, const Response& r) {
+  void write(dpx_sock_t fd, const Response& r) {
     std::string h = "HTTP/1.1 " + std::to_string(r.status) + " " + statusText(r.status) + "\r\n";
     h += "Content-Type: " + r.ctype + "\r\nContent-Length: " + std::to_string(r.body.size()) + "\r\nConnection: close\r\n";
     h += "X-Content-Type-Options: nosniff\r\n";
+    h += "X-Frame-Options: SAMEORIGIN\r\n";
+    h += "Referrer-Policy: same-origin\r\n";
     if (!corsOrigin.empty()) {
       h += "Access-Control-Allow-Origin: " + corsOrigin + "\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\n";
+      if (corsOrigin != "*") h += "Vary: Origin\r\n";
     }
     for (auto& kv : r.headers) h += kv.first + ": " + kv.second + "\r\n";
     h += "\r\n";
@@ -154,17 +163,16 @@ class HttpServer {
     return r;
   }
 
-  void serve(int fd, const std::string& peer) {
-    timeval tv{timeoutSec, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  void serve(dpx_sock_t fd, const std::string& peer) {
+    dpxSetSockTimeout(fd, SO_RCVTIMEO, timeoutSec);
+    dpxSetSockTimeout(fd, SO_SNDTIMEO, timeoutSec);
 
     std::string buf;
     char tmp[4096];
     size_t hend = std::string::npos;
     while (hend == std::string::npos) {
       if (buf.size() > maxHeader) { write(fd, err(431, "cabeceras demasiado grandes")); return; }
-      ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+      auto n = dpxRecv(fd, tmp, sizeof tmp);
       if (n == 0) return;
       if (n < 0) { if (!buf.empty()) write(fd, err(408, "tiempo de espera agotado")); return; }
       buf.append(tmp, (size_t)n);
@@ -191,7 +199,7 @@ class HttpServer {
     }
     rq.body = buf.substr(hend + 4);
     while (rq.body.size() < clen) {
-      ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+      auto n = dpxRecv(fd, tmp, sizeof tmp);
       if (n <= 0) { write(fd, err(408, "cuerpo incompleto")); return; }
       rq.body.append(tmp, (size_t)n);
     }

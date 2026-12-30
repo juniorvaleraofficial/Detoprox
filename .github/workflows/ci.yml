@@ -26,7 +26,7 @@ jobs:
       - name: Pruebas (unitarias + extremo a extremo)
         run: make test
 
-      - name: Las plantillas de `dpx new` están al día
+      - name: Las plantillas y guía IA están al día
         run: |
           python3 scripts/gen_templates.py
           git diff --exit-code src/templates.hpp src/prompt.hpp
@@ -36,3 +36,42 @@ jobs:
         with:
           name: dpx-${{ runner.os }}
           path: build/dpx
+
+  build-test-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-sqlite3
+            mingw-w64-x86_64-python
+
+      - name: Compilar (Windows nativo)
+        run: |
+          mkdir -p build
+          g++ -std=c++17 -O2 -Wall -Wextra -pthread src/main.cpp -o build/dpx.exe -lsqlite3 -lws2_32 -lbcrypt -static-libgcc -static-libstdc++
+          g++ -std=c++17 -O2 -Wall -Wextra tests/test_core.cpp -o build/test_core.exe
+          cp /mingw64/bin/libsqlite3-0.dll /mingw64/bin/libwinpthread-1.dll build/ 2>/dev/null || true
+
+      - name: Pruebas (Windows nativo)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          ./build/test_core.exe
+          python3 tests/e2e.py build/dpx.exe
+
+      - name: Subir binario Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: dpx-Windows
+          path: |
+            build/dpx.exe
+            build/*.dll

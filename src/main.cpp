@@ -1,7 +1,5 @@
 // Detoprox CLI — dpx run | check | new | openapi | ts | version
 #include <sys/stat.h>
-#include <termios.h>
-#include <unistd.h>
 
 #include <chrono>
 #include <csignal>
@@ -160,16 +158,8 @@ static int checkJson(const std::string& path, const std::string& name) {
   return out.find("ok")->b ? 0 : 1;
 }
 
-// Token aleatorio de 32 bytes desde /dev/urandom, en hexadecimal.
-static bool randomToken(std::string& out) {
-  unsigned char buf[32];
-  std::ifstream r("/dev/urandom", std::ios::binary);
-  if (!r.read((char*)buf, sizeof buf)) return false;
-  static const char* hex = "0123456789abcdef";
-  out.clear();
-  for (unsigned char b : buf) { out += hex[b >> 4]; out += hex[b & 15]; }
-  return true;
-}
+// Token aleatorio de 32 bytes desde la fuente criptográfica del sistema, en hexadecimal.
+static bool randomToken(std::string& out) { return randomHex(32, out); }
 
 static time_t mtime(const std::string& p) {
   struct stat st;
@@ -182,7 +172,7 @@ namespace fs = std::filesystem;
 static std::string backupName(const std::string& dbPath) {
   std::time_t t = std::time(nullptr);
   std::tm tm{};
-  localtime_r(&t, &tm);
+  dpxLocaltime(&t, &tm);
   char buf[32];
   std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
   std::string base = fs::path(dbPath).stem().string();
@@ -261,12 +251,7 @@ static int cmdRun(int argc, char** argv) {
     else std::cout << "  ⚠ Escuchando en todas las interfaces SIN autenticación: usa --token o DPX_TOKEN, o declara roles y crea usuarios.\n";
   }
   if (hasflag(argc, argv, "--open")) {
-#ifdef __APPLE__
-    std::string cmd = "open '" + url + "' >/dev/null 2>&1 &";
-#else
-    std::string cmd = "xdg-open '" + url + "' >/dev/null 2>&1 &";
-#endif
-    if (std::system(cmd.c_str()) != 0) {}
+    dpxOpenBrowser(url);
   }
 
   std::atomic<bool> watching{true};
@@ -362,31 +347,8 @@ static int cmdBackup(int argc, char** argv) {
   return 0;
 }
 
-// Lee una contraseña sin mostrarla. En una terminal la pide dos veces; sin terminal (scripts, pruebas) toma la primera línea de la entrada.
-static bool readSecret(const std::string& prompt, std::string& out) {
-  auto strip = [](std::string& v) { while (!v.empty() && (v.back() == '\r' || v.back() == '\n')) v.pop_back(); };
-  if (!isatty(STDIN_FILENO)) {
-    if (!std::getline(std::cin, out)) return false;
-    strip(out);
-    return true;
-  }
-  termios old{}, quiet{};
-  tcgetattr(STDIN_FILENO, &old);
-  quiet = old;
-  quiet.c_lflag &= ~(tcflag_t)ECHO;
-  std::string again;
-  bool ok = true;
-  for (int pass = 0; pass < 2 && ok; pass++) {
-    std::cerr << (pass == 0 ? prompt : "Repite la contraseña: ");
-    tcsetattr(STDIN_FILENO, TCSANOW, &quiet);
-    ok = (bool)std::getline(std::cin, pass == 0 ? out : again);
-    tcsetattr(STDIN_FILENO, TCSANOW, &old);
-    std::cerr << "\n";
-  }
-  strip(out); strip(again);
-  if (ok && out != again) { std::cerr << "error: las contraseñas no coinciden.\n"; return false; }
-  return ok;
-}
+// Lee una contraseña sin mostrarla (delegado a platform.hpp).
+static bool readSecret(const std::string& prompt, std::string& out) { return dpxReadSecret(prompt, out); }
 
 // Guarda la contraseña de un usuario como PBKDF2-HMAC-SHA256 con sal propia.
 static int setPassword(Database& db, const std::string& name, const std::string& file) {
@@ -396,7 +358,7 @@ static int setPassword(Database& db, const std::string& name, const std::string&
   if (pw.size() > 256) { std::cerr << "error: la contraseña no puede pasar de 256 caracteres.\n"; return 2; }
   if (pw == name) { std::cerr << "error: la contraseña no puede ser igual al nombre de usuario.\n"; return 2; }
   std::string salt;
-  if (!randomHex(16, salt)) { std::cerr << "error: no se pudo leer /dev/urandom\n"; return 1; }
+  if (!randomHex(16, salt)) { std::cerr << "error: no se pudo generar aleatoriedad criptográfica del sistema\n"; return 1; }
   if (!db.setUserPassword(name, salt, toHex(pbkdf2Sha256(pw, salt, DPX_PASS_ITERATIONS, 32)), DPX_PASS_ITERATIONS)) { std::cerr << "error: no existe el usuario '" << name << "'. Créalo antes:  dpx users add " << name << " " << file << " --role <rol>\n"; return 1; }
   std::cout << "✔ contraseña de '" << name << "' guardada (cualquier sesión abierta suya se cerró). Ya puede entrar al panel con su usuario y contraseña.\n";
   return 0;
@@ -457,7 +419,7 @@ static int cmdUsers(int argc, char** argv) {
       }
     }
     std::string tok;
-    if (!randomToken(tok)) { std::cerr << "error: no se pudo leer /dev/urandom\n"; return 1; }
+    if (!randomToken(tok)) { std::cerr << "error: no se pudo generar aleatoriedad criptográfica del sistema\n"; return 1; }
     if (sub == "add") {
       if (!db.addUser(name, role, sha256Hex(tok))) { std::cerr << "error: ya existe el usuario '" << name << "'. Para renovar su token:  dpx users token " << name << " " << file << "\n"; return 1; }
       std::cout << "✔ usuario '" << name << "' creado con el rol '" << role << "'.\n";
@@ -487,7 +449,7 @@ int main(int argc, char** argv) {
   if (cmd == "prompt") { std::cout << PROMPT_GUIDE; return 0; }
   if (cmd == "token") {
     std::string t;
-    if (!randomToken(t)) { std::cerr << "error: no se pudo leer /dev/urandom\n"; return 1; }
+    if (!randomToken(t)) { std::cerr << "error: no se pudo generar aleatoriedad criptográfica del sistema\n"; return 1; }
     std::cout << t << "\n";
     return 0;
   }

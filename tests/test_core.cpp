@@ -303,6 +303,39 @@ int main() {
   { std::string deep(200, '['); bool t = false; try { Json::parse(deep); } catch (const std::exception&) { t = true; } CHECK(t); }
   { bool t = false; try { Json::parse("\"\xff\""); } catch (const std::exception&) { t = true; } CHECK(t); }  // UTF-8 inválido
 
+  // ---- v0.11: on_delete y funciones now, days_between, coalesce, trim, endswith
+  {
+    App a = parse("model A { nombre: text }\nmodel B {\n  a: ref A on_delete cascade\n  a2: ref A on_delete set_null\n  a3: ref A on_delete restrict\n  notas: text\n  t: text = trim(notas)\n  ok: bool = endswith(t, \".pdf\")\n  alt: text = coalesce(notas, \"n/a\")\n  ts: text = now()\n  d1: date\n  d2: date\n  dias: int = days_between(d1, d2)\n}\n");
+    CHECK(a.models[1].find("a")->onDelete == dpx::OnDelete::Cascade);
+    CHECK(a.models[1].find("a2")->onDelete == dpx::OnDelete::SetNull);
+    CHECK(a.models[1].find("a3")->onDelete == dpx::OnDelete::Restrict);
+  }
+  CHECK(parseFails("model A { x: text }\nmodel B {\n  a: ref A required on_delete set_null\n}", 3, 3, "no puede combinarse"));
+  CHECK(parseFails("model P {\n  x: text on_delete cascade\n}", 2, 11, "solo aplica a campos 'ref'"));
+  CHECK(parseFails("model A { x: text }\nmodel B {\n  a: ref A on_delete borrar\n}", 3, 22, "modo 'on_delete' desconocido"));
+  {
+    auto eval = [](const std::string& src, const std::map<std::string, dpx::Val>& env) {
+      App a = parse("model T {\n  s: text\n  n: int\n  d1: date\n  d2: date\n  r: " + src + "\n}");
+      const auto& f = a.models[0].fields.back();
+      return dpx::evalExpr(*f.expr, [&](const std::string& k) { auto it = env.find(k); return it == env.end() ? dpx::Val::null() : it->second; });
+    };
+    using dpx::Val;
+    CHECK(eval("text = trim(s)", {{"s", Val::str("  hola mundo\t\n")}}).s == "hola mundo");
+    CHECK(eval("bool = endswith(s, \"pdf\")", {{"s", Val::str("factura.pdf")}}).b == true);
+    CHECK(eval("bool = endswith(s, \"doc\")", {{"s", Val::str("factura.pdf")}}).b == false);
+    CHECK(eval("text = coalesce(s, \"def\")", {{"s", Val::null()}}).s == "def");
+    CHECK(eval("text = coalesce(s, \"def\")", {{"s", Val::str("ok")}}).s == "ok");
+    CHECK(eval("int = coalesce(n, 42)", {{"n", Val::null()}}).n == 42);
+    CHECK(eval("int = days_between(d1, d2)", {{"d1", Val::str("2024-02-28")}, {"d2", Val::str("2024-03-01")}}).n == 2); // 2024 bisiesto
+    CHECK(eval("int = days_between(d1, d2)", {{"d1", Val::str("2023-02-28")}, {"d2", Val::str("2023-03-01")}}).n == 1);
+    CHECK(eval("int = days_between(d1, d2)", {{"d1", Val::str("2026-05-10")}, {"d2", Val::str("2026-05-05")}}).n == -5);
+    CHECK(eval("int = days_between(d1, d2)", {{"d1", Val::str("no-fecha")}, {"d2", Val::str("2026-05-05")}}).k == Val::Null);
+    Val nw = eval("text = now()", {});
+    CHECK(nw.k == Val::Str && nw.s.size() == 20 && nw.s[10] == 'T' && nw.s.back() == 'Z');
+  }
+  CHECK(parseFails("model P {\n  x: text\n  y: int = coalesce(x, 1)\n}", 3, 24, "mismo tipo"));
+  CHECK(parseFails("model P {\n  x: int\n  y: int = days_between(x, \"2026-01-01\")\n}", 3, 25, "days_between() necesita"));
+
   std::printf("%d/%d comprobaciones OK\n", total - fails, total);
   return fails ? 1 : 0;
 }

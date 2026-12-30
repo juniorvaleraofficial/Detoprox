@@ -16,7 +16,7 @@
 #include "sha256.hpp"
 #include "web.hpp"
 
-#define DPX_VERSION "0.10.0"
+#define DPX_VERSION "0.11.0"
 
 // Coste de PBKDF2 para las contraseñas (≈0,1 s por comprobación): frena los ataques de fuerza bruta si se filtra la base de datos.
 static const unsigned DPX_PASS_ITERATIONS = 120000;
@@ -171,7 +171,11 @@ class Service {
       }
       catch (const DbError& e) {
         if (e.fk) {
-          if (rq.method == "DELETE") return fail(409, "in_use", "no se puede eliminar: otros registros dependen de este");
+          if (rq.method == "DELETE") {
+            std::string m = e.what();
+            if (m.find("no se puede eliminar") == 0) return fail(409, "in_use", m);
+            return fail(409, "in_use", "no se puede eliminar: otros registros dependen de este");
+          }
           return fail(422, "invalid_reference", "una referencia apunta a un registro que no existe");
         }
         if (e.constraint) {
@@ -645,6 +649,38 @@ class Service {
       if (rq.method != "POST") return notAllowed("POST, OPTIONS");
       return importCsv(app, m, rq);
     }
+    size_t nested = idPart.find('/');
+    if (nested != std::string::npos) {
+      if (rq.method != "GET") return notAllowed("GET, OPTIONS");
+      std::string pidStr = idPart.substr(0, nested);
+      std::string childRoute = idPart.substr(nested + 1);
+      if (childRoute.empty() || childRoute.find('/') != std::string::npos) return fail(404, "not_found", "ruta no encontrada");
+      long long pid = 0;
+      if (!parseId(pidStr, pid)) return fail(400, "invalid_id", "el id debe ser un entero positivo");
+      const Model* cm = app.findRoute(childRoute);
+      if (!cm) return fail(404, "not_found", "no existe el recurso '" + childRoute + "'");
+      if (!can(app, who, *cm, "read")) return forbidden(who, *cm, "read");
+      if (!db_->exists(m, pid)) return fail(404, "not_found", m.name + " " + pidStr + " no existe");
+      std::vector<const Field*> refs;
+      for (auto& cf : cm->fields)
+        if (!cf.computed && cf.type == Type::Ref && cf.refModel == m.name) refs.push_back(&cf);
+      if (refs.empty()) return fail(404, "not_found", cm->name + " no tiene ninguna relación con " + m.name);
+      const Field* viaField = nullptr;
+      auto viaIt = rq.query.find("via");
+      if (viaIt != rq.query.end() && !viaIt->second.empty()) {
+        for (auto* rf : refs) if (rf->name == viaIt->second) viaField = rf;
+        if (!viaField) return fail(400, "invalid_param", "el campo '" + viaIt->second + "' no relaciona " + cm->name + " con " + m.name);
+      } else if (refs.size() > 1) {
+        std::string opts;
+        for (auto* rf : refs) opts += (opts.empty() ? "" : ", ") + rf->name;
+        return fail(400, "invalid_param", cm->name + " tiene varias relaciones con " + m.name + "; indica ?via=<campo> (" + opts + ")");
+      } else {
+        viaField = refs[0];
+      }
+      Request rq2 = rq;
+      rq2.query.erase("via");
+      return list(*cm, rq2, {{viaField->name, "=", Param::Int(pid)}});
+    }
     long long id;
     if (!parseId(idPart, id)) return fail(400, "invalid_id", "el id debe ser un entero positivo");
     if (rq.method == "GET") {
@@ -671,7 +707,7 @@ class Service {
       return ok(200, withComputed(m, row));
     }
     if (rq.method == "DELETE") {
-      if (!db_->remove(m, id)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
+      if (!db_->remove(app, m, id)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
       Response r; r.status = 204; return r;
     }
     return notAllowed("GET, PUT, DELETE, OPTIONS");
@@ -962,8 +998,9 @@ class Service {
     return ok(200, db_->summary(m, sq));
   }
 
-  Response list(const Model& m, const Request& rq) {
+  Response list(const Model& m, const Request& rq, const std::vector<ListQuery::Filter>& extraFilters = {}) {
     ListQuery lq;
+    for (auto& ef : extraFilters) lq.filters.push_back(ef);
     auto fm = rq.query.find("format");
     bool csv = fm != rq.query.end() && fm->second == "csv";
     if (fm != rq.query.end() && !csv && fm->second != "json") return fail(400, "invalid_param", "format debe ser json o csv");

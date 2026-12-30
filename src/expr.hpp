@@ -2,12 +2,15 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "platform.hpp"
 
 namespace dpx {
 
@@ -74,6 +77,31 @@ inline std::string ascii(const std::string& s, bool up) {
   }
   return o;
 }
+inline bool parseIsoDays(const std::string& s, long long& days) {
+  if (s.size() < 10 || s[4] != '-' || s[7] != '-') return false;
+  for (size_t i : {0, 1, 2, 3, 5, 6, 8, 9}) if (s[i] < '0' || s[i] > '9') return false;
+  long long y = std::atoi(s.substr(0, 4).c_str());
+  unsigned m = (unsigned)std::atoi(s.substr(5, 2).c_str());
+  unsigned d = (unsigned)std::atoi(s.substr(8, 2).c_str());
+  if (m < 1 || m > 12 || d < 1) return false;
+  static const unsigned dm[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  unsigned maxD = dm[m - 1] + ((m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) ? 1u : 0u);
+  if (d > maxD) return false;
+  // Howard Hinnant's days_from_civil (days since 1970-01-01)
+  y -= (m <= 2);
+  const long long era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  days = era * 146097 + (long long)doe - 719468;
+  return true;
+}
+inline std::string trimStr(const std::string& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+  return s.substr(a, b - a);
+}
 }  // namespace detail
 
 inline Val evalExpr(const Expr& e, const Env& env) {
@@ -127,12 +155,24 @@ inline Val evalExpr(const Expr& e, const Env& env) {
         if (c.k == Val::Null) return Val::null();
         return evalExpr(*e.args[c.b ? 1 : 2], env);
       }
+      if (f == "coalesce") {  // evaluación perezosa: si el primero no es vacío lo devuelve sin evaluar el segundo
+        Val first = evalExpr(*e.args[0], env);
+        return first.k != Val::Null ? first : evalExpr(*e.args[1], env);
+      }
       if (f == "today") {
         std::time_t t = std::time(nullptr);
         std::tm tm{};
-        gmtime_r(&t, &tm);
+        dpxGmtime(&t, &tm);
         char buf[16];
         std::strftime(buf, sizeof buf, "%Y-%m-%d", &tm);
+        return Val::str(buf);
+      }
+      if (f == "now") {
+        std::time_t t = std::time(nullptr);
+        std::tm tm{};
+        dpxGmtime(&t, &tm);
+        char buf[32];
+        std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
         return Val::str(buf);
       }
       std::vector<Val> a;
@@ -141,8 +181,15 @@ inline Val evalExpr(const Expr& e, const Env& env) {
       if (f == "len") return Val::num((double)detail::charCount(a[0].s));
       if (f == "lower") return Val::str(detail::ascii(a[0].s, false));
       if (f == "upper") return Val::str(detail::ascii(a[0].s, true));
+      if (f == "trim") return Val::str(detail::trimStr(a[0].s));
       if (f == "contains") return Val::boolean(a[0].s.find(a[1].s) != std::string::npos);
       if (f == "startswith") return Val::boolean(a[0].s.compare(0, a[1].s.size(), a[1].s) == 0);
+      if (f == "endswith") return Val::boolean(a[0].s.size() >= a[1].s.size() && a[0].s.compare(a[0].s.size() - a[1].s.size(), a[1].s.size(), a[1].s) == 0);
+      if (f == "days_between") {
+        long long d1 = 0, d2 = 0;
+        if (!detail::parseIsoDays(a[0].s, d1) || !detail::parseIsoDays(a[1].s, d2)) return Val::null();
+        return Val::num((double)(d2 - d1));
+      }
       if (f == "abs") return Val::num(std::fabs(a[0].n));
       if (f == "min") return Val::num(std::min(a[0].n, a[1].n));
       if (f == "max") return Val::num(std::max(a[0].n, a[1].n));
@@ -167,7 +214,7 @@ struct TypeEnv {
 namespace detail {
 struct FnSig { const char* name; int minArgs, maxArgs; };
 inline const std::vector<std::string>& fnNames() {
-  static const std::vector<std::string> n = {"len", "lower", "upper", "contains", "startswith", "abs", "round", "min", "max", "if", "today"};
+  static const std::vector<std::string> n = {"len", "lower", "upper", "trim", "contains", "startswith", "endswith", "abs", "round", "min", "max", "if", "coalesce", "today", "now", "days_between"};
   return n;
 }
 }  // namespace detail
@@ -222,20 +269,33 @@ inline EType typeCheck(const Expr& e, const TypeEnv& env) {
       const auto& names = detail::fnNames();
       if (std::find(names.begin(), names.end(), f) == names.end()) {
         std::string h = env.hintFn ? env.hintFn(f) : "";
-        fail("función desconocida '" + f + "'." + h + " Funciones: len, lower, upper, contains, startswith, abs, round, min, max, if, today.");
+        fail("función desconocida '" + f + "'." + h + " Funciones: len, lower, upper, trim, contains, startswith, endswith, abs, round, min, max, if, coalesce, today, now, days_between.");
       }
       size_t n = e.args.size();
       auto arity = [&](size_t lo, size_t hi) {
         if (n < lo || n > hi) fail("'" + f + "' espera " + (lo == hi ? std::to_string(lo) : std::to_string(lo) + " o " + std::to_string(hi)) + " argumento(s) y recibió " + std::to_string(n) + ".");
       };
-      if (f == "today") { arity(0, 0); return EType::Text; }
+      if (f == "today" || f == "now") { arity(0, 0); return EType::Text; }
       if (f == "len") { arity(1, 1); need(*e.args[0], EType::Text, "len() necesita un texto"); return EType::Num; }
-      if (f == "lower" || f == "upper") { arity(1, 1); need(*e.args[0], EType::Text, f + "() necesita un texto"); return EType::Text; }
-      if (f == "contains" || f == "startswith") {
+      if (f == "lower" || f == "upper" || f == "trim") { arity(1, 1); need(*e.args[0], EType::Text, f + "() necesita un texto"); return EType::Text; }
+      if (f == "contains" || f == "startswith" || f == "endswith") {
         arity(2, 2);
         need(*e.args[0], EType::Text, f + "() necesita textos");
         need(*e.args[1], EType::Text, f + "() necesita textos");
         return EType::Bool;
+      }
+      if (f == "days_between") {
+        arity(2, 2);
+        need(*e.args[0], EType::Text, "days_between() necesita fechas o textos ISO");
+        need(*e.args[1], EType::Text, "days_between() necesita fechas o textos ISO");
+        return EType::Num;
+      }
+      if (f == "coalesce") {
+        arity(2, 2);
+        EType a = typeCheck(*e.args[0], env), b = typeCheck(*e.args[1], env);
+        if (a != b && a != EType::Null && b != EType::Null)
+          throw ExprError(e.args[1]->line, e.args[1]->col, std::string("los dos argumentos de coalesce() deben ser del mismo tipo (aquí hay ") + etypeName(a) + " y " + etypeName(b) + ").");
+        return a == EType::Null ? b : a;
       }
       if (f == "abs") { arity(1, 1); need(*e.args[0], EType::Num, "abs() necesita un número"); return EType::Num; }
       if (f == "round") {

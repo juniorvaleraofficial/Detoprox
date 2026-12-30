@@ -1,0 +1,10 @@
+.git
+build/
+build-cmake/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.vsix
+node_modules/
+.DS_Store

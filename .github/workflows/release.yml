@@ -1,6 +1,6 @@
 name: Release
 
-# Al publicar una etiqueta vX.Y.Z se compilan binarios y se adjuntan al release.
+# Al publicar una etiqueta vX.Y.Z se compilan binarios (Linux, macOS y Windows) y se adjuntan al release.
 on:
   push:
     tags: ["v*"]
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-unix:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -33,3 +33,42 @@ jobs:
           files: |
             dpx-*.tar.gz
             dpx-*.tar.gz.sha256
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-sqlite3
+            mingw-w64-x86_64-python
+            zip
+      - name: Compilar y probar (Windows)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          mkdir -p build
+          g++ -std=c++17 -O2 -Wall -Wextra -pthread src/main.cpp -o build/dpx.exe -lsqlite3 -lws2_32 -lbcrypt -static-libgcc -static-libstdc++
+          g++ -std=c++17 -O2 -Wall -Wextra tests/test_core.cpp -o build/test_core.exe
+          ./build/test_core.exe
+          python3 tests/e2e.py build/dpx.exe
+      - name: Empaquetar (Windows)
+        run: |
+          NAME="dpx-${GITHUB_REF_NAME}-Windows-x86_64"
+          mkdir "$NAME" && cp build/dpx.exe README.md LICENSE "$NAME"/ && cp -r examples "$NAME"/
+          cp /mingw64/bin/libsqlite3-0.dll /mingw64/bin/libwinpthread-1.dll "$NAME"/ 2>/dev/null || true
+          zip -r "$NAME.zip" "$NAME"
+          sha256sum "$NAME.zip" > "$NAME.zip.sha256"
+      - name: Publicar en el release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dpx-*.zip
+            dpx-*.zip.sha256

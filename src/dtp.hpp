@@ -65,6 +65,17 @@ inline bool validDateTime(const std::string& s) {
   return false;
 }
 
+enum class OnDelete { Restrict, Cascade, SetNull };
+
+inline const char* onDeleteName(OnDelete o) {
+  switch (o) {
+    case OnDelete::Restrict: return "restrict";
+    case OnDelete::Cascade: return "cascade";
+    case OnDelete::SetNull: return "set_null";
+  }
+  return "restrict";
+}
+
 struct Field {
   std::string name;
   Type type = Type::Text;
@@ -76,6 +87,7 @@ struct Field {
   std::vector<std::string> enumValues; // enum("a","b")
   std::string refModel;                // ref Modelo
   int refLine = 0, refCol = 0;         // posición para errores al resolver la referencia
+  OnDelete onDelete = OnDelete::Restrict; // acción al borrar el registro referenciado
   bool computed = false;               // campo calculado: nombre: tipo = expresión (no se guarda)
   ExprP expr;                          // expresión del campo calculado
   std::string exprSrc;                 // texto original de la expresión
@@ -888,7 +900,7 @@ class Parser {
         fail(peek(), "un campo calculado no admite anotaciones (aquí hay '" + peek().text + "').");
       return f;
     }
-    static const std::vector<std::string> anns = {"required", "unique", "default", "min", "max", "minlen", "maxlen", "check"};
+    static const std::vector<std::string> anns = {"required", "unique", "default", "min", "max", "minlen", "maxlen", "check", "on_delete"};
     // Un `check` escrito en una línea nueva es una regla del modelo, no del campo anterior.
     while (peek().k == Tk::Ident && peek(1).k != Tk::Colon && !(peek().text == "check" && peek().line != t_[p_ - 1].line) &&
            !modelItemStart()) {  // `flow x {`, `access {`, `unique (` y `no_overlap` empiezan un elemento del modelo
@@ -898,7 +910,14 @@ class Parser {
       else if (n == "unique") f.unique = true;
       else if (n == "default") f.defval = parseDefault(f);
       else if (n == "check") m.checks.push_back(parseCheck(a, f.name));
-      else if (n == "min" || n == "max") {
+      else if (n == "on_delete") {
+        if (f.type != Type::Ref) fail(a, "'on_delete' solo aplica a campos 'ref'.");
+        Token mode = expect(Tk::Ident, "'cascade', 'set_null' o 'restrict' después de 'on_delete'");
+        if (mode.text == "cascade") f.onDelete = OnDelete::Cascade;
+        else if (mode.text == "set_null") f.onDelete = OnDelete::SetNull;
+        else if (mode.text == "restrict") f.onDelete = OnDelete::Restrict;
+        else fail(mode, "modo 'on_delete' desconocido '" + mode.text + "'." + suggest(mode.text, {"cascade", "set_null", "restrict"}) + " Usa: cascade, set_null o restrict.");
+      } else if (n == "min" || n == "max") {
         if (f.type != Type::Int && f.type != Type::Decimal) fail(a, "'" + n + "' solo aplica a int o decimal.");
         (n == "min" ? f.min : f.max) = numArg(n);
       } else if (n == "minlen" || n == "maxlen") {
@@ -906,11 +925,13 @@ class Parser {
         (n == "minlen" ? f.minlen : f.maxlen) = (long)numArg(n);
       } else {
         fail(a, "anotación desconocida '" + n + "'." + suggest(n, anns) +
-                    " Anotaciones: required, unique, default, min, max, minlen, maxlen, check.");
+                    " Anotaciones: required, unique, default, min, max, minlen, maxlen, check, on_delete.");
       }
     }
     if (f.min && f.max && *f.min > *f.max) fail(nameTok, "en '" + f.name + "', min es mayor que max.");
     if (f.minlen && f.maxlen && *f.minlen > *f.maxlen) fail(nameTok, "en '" + f.name + "', minlen es mayor que maxlen.");
+    if (f.onDelete == OnDelete::SetNull && f.required)
+      fail(nameTok, "en '" + f.name + "', 'on_delete set_null' no puede combinarse con 'required'.");
     return f;
   }
 

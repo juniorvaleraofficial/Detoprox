@@ -83,6 +83,7 @@ inline Json schemaJson(const App& app, unsigned long long version) {
       if (f.type == Type::Enum) { Json vs = Json::arr(); for (auto& v : f.enumValues) vs.push(Json::str(v)); fj.set("values", std::move(vs)); }
       if (f.type == Type::Ref) {
         fj.set("ref", Json::str(f.refModel));
+        fj.set("onDelete", Json::str(onDeleteName(f.onDelete)));
         if (const Model* t = app.findModel(f.refModel)) fj.set("refRoute", Json::str(t->route));
       }
       if (f.min) fj.set("min", Json::num(*f.min));
@@ -92,6 +93,21 @@ inline Json schemaJson(const App& app, unsigned long long version) {
       fs.push(std::move(fj));
     }
     mj.set("fields", std::move(fs));
+    {
+      Json ch = Json::arr();
+      for (auto& cm : app.models) {
+        for (auto& cf : cm.fields) {
+          if (cf.computed || cf.type != Type::Ref || cf.refModel != m.name) continue;
+          Json c = Json::obj();
+          c.set("model", Json::str(cm.name));
+          c.set("route", Json::str(cm.route));
+          c.set("field", Json::str(cf.name));
+          c.set("onDelete", Json::str(onDeleteName(cf.onDelete)));
+          ch.push(std::move(c));
+        }
+      }
+      mj.set("children", std::move(ch));
+    }
     Json fls = Json::arr();
     for (auto& fl : m.flows) {
       Json fj = Json::obj(), nx = Json::obj(), fin = Json::arr(), acts = Json::arr();
@@ -352,6 +368,29 @@ inline std::string openapiJson(const App& app, const std::string& version) {
     }
     paths.set(base, std::move(coll));
     paths.set(base + "/{id}", std::move(item));
+    // Rutas anidadas: GET /api/<padre>/{id}/<hijo>[?via=<campo>]
+    std::set<std::string> childRoutes;
+    for (auto& cm : app.models) {
+      for (auto& cf : cm.fields) {
+        if (cf.computed || cf.type != Type::Ref || cf.refModel != m.name) continue;
+        if (!childRoutes.insert(cm.route).second) continue;
+        Json rel = Json::obj(), get = Json::obj(), ps = Json::arr(), rr = Json::obj();
+        get.set("summary", Json::str("Listar " + cm.route + " de " + m.name));
+        get.set("tags", [&] { Json t = Json::arr(); t.push(Json::str(m.name)); return t; }());
+        ps.push(param("id", "path", "integer", "Id de " + m.name, true));
+        ps.push(param("via", "query", "string", "Campo de referencia (si hay varios apuntando a " + m.name + ")"));
+        ps.push(param("limit", "query", "integer", "Máximo de resultados (1–200, por defecto 20)"));
+        ps.push(param("offset", "query", "integer", "Resultados a saltar"));
+        ps.push(param("search", "query", "string", "Busca en los campos de texto"));
+        ps.push(param("order", "query", "string", "Campo de orden; prefija con '-' para descendente"));
+        get.set("parameters", std::move(ps));
+        rr.set("200", response("OK", schemaRef(cm.name + "List")));
+        rr.set("404", response("No existe", schemaRef("Error")));
+        get.set("responses", std::move(rr));
+        rel.set("get", std::move(get));
+        paths.set(base + "/{id}/" + cm.route, std::move(rel));
+      }
+    }
   }
   for (auto& m : app.models) {  // x-roles: quién puede usar cada operación (además de admin)
     if (!m.access.declared) continue;
@@ -516,6 +555,11 @@ export class Resource<T, I> {
   list(params: ListParams = {}): Promise<Page<T>> {
     const qs = this.buildQuery(params);
     return this.client.request<Page<T>>("GET", this.path + (qs ? "?" + qs : ""));
+  }
+  /** Lista registros relacionados (GET /api/<padre>/<id>/<hijo>[?via=<campo>]). */
+  listRelated<C = any>(id: number, childRoute: string, params: ListParams = {}): Promise<Page<C>> {
+    const qs = this.buildQuery(params);
+    return this.client.request<Page<C>>("GET", this.path + "/" + id + "/" + childRoute + (qs ? "?" + qs : ""));
   }
   /** Totales y agrupación: p. ej. summary({ group: "estado", sum: "total" }). */
   summary(params: SummaryParams = {}): Promise<Summary> {

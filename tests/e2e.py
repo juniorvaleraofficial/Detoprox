@@ -720,7 +720,85 @@ console.log(JSON.stringify({ id: t.id, found: l.total, csvHasHeader: csv.include
     results = [json.loads(cli("check", "-", "--json", "--name", f"guia{i}.dpx", input=b).stdout)["ok"] for i, b in enumerate(blocks)]
     check(f"los {len(blocks)} ejemplos de la guía para IA son .dpx válidos", len(blocks) >= 5 and all(results), str(results))
     check("la guía advierte lo que NO existe y los errores frecuentes", "Lo que NO existe" in guide and "Errores frecuentes" in guide and "Resumen" in guide)
-    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir): shutil.rmtree(d_, ignore_errors=True)
+    # =================== v0.11: on_delete, rutas anidadas, funciones, filtros y print UI ===================
+    print("-- v0.11: on_delete, rutas anidadas, funciones y UX")
+    v11dir = tempfile.mkdtemp()
+    v11dpx = os.path.join(v11dir, "rel.dpx")
+    open(v11dpx, "w", encoding="utf-8").write('''app Relaciones
+db "rel.db"
+model Cliente {
+  nombre: text required
+}
+model Factura {
+  cliente: ref Cliente required on_delete cascade
+  emitida: date required
+  vence:   date required
+  nota:    text
+  dias:    int = days_between(emitida, vence)
+  nota_l:  text = trim(coalesce(nota, "sin nota"))
+  es_pdf:  bool = endswith(nota_l, ".pdf")
+  marca:   text = now()
+}
+model Auditor {
+  nombre: text required
+  factura_ref: ref Factura on_delete set_null
+}
+model Pago {
+  origen:  ref Cliente required on_delete restrict
+  destino: ref Cliente required on_delete restrict
+  monto:   decimal required
+}
+''')
+    proc21, BASE, PORT = start(v11dpx)
+    c, sc, _ = req("GET", "/_schema")
+    cl_m = [x for x in sc["models"] if x["name"] == "Cliente"][0]
+    check("esquema incluye children y onDelete", c == 200 and any(ch["route"] == "facturas" and ch["onDelete"] == "cascade" for ch in cl_m["children"]), str(cl_m.get("children")))
+    c, cl1, _ = req("POST", "/api/clientes", {"nombre": "Acme"})
+    c, cl2, _ = req("POST", "/api/clientes", {"nombre": "Beta"})
+    c, f1, _ = req("POST", "/api/facturas", {"cliente": cl1["id"], "emitida": "2026-01-01", "vence": "2026-01-31", "nota": "  contrato.pdf  "})
+    check("v0.11 funciones days_between, coalesce, trim, endswith, now", c == 201 and f1["dias"] == 30 and f1["nota_l"] == "contrato.pdf" and f1["es_pdf"] is True and f1["marca"].endswith("Z"), str(f1))
+    c, f2, _ = req("POST", "/api/facturas", {"cliente": cl1["id"], "emitida": "2026-02-01", "vence": "2026-02-11"})
+    check("coalesce devuelve valor por defecto cuando el campo es null", c == 201 and f2["nota_l"] == "sin nota" and f2["dias"] == 10, str(f2))
+    c, au1, _ = req("POST", "/api/auditores", {"nombre": "Aud1", "factura_ref": f1["id"]})
+    c, pg1, _ = req("POST", "/api/pagos", {"origen": cl1["id"], "destino": cl2["id"], "monto": 50})
+    c, rels, _ = req("GET", f"/api/clientes/{cl1['id']}/facturas")
+    check("ruta anidada GET /api/clientes/<id>/facturas", c == 200 and rels["total"] == 2, str(rels))
+    c, rel_amb, _ = req("GET", f"/api/clientes/{cl1['id']}/pagos")
+    check("ruta anidada ambigua pide ?via=", c == 400 and "via=" in rel_amb["error"]["message"], str(rel_amb))
+    c, rel_via, _ = req("GET", f"/api/clientes/{cl1['id']}/pagos?via=origen")
+    check("ruta anidada con ?via=origen funciona", c == 200 and rel_via["total"] == 1, str(rel_via))
+    c, rel_404, _ = req("GET", "/api/clientes/9999/facturas")
+    check("ruta anidada padre inexistente → 404", c == 404)
+    c, rel_bad, _ = req("GET", f"/api/clientes/{cl1['id']}/auditores")
+    check("ruta anidada sin relación → 404", c == 404)
+    c, oa, _ = req("GET", "/openapi.json")
+    check("OpenAPI documenta rutas anidadas", c == 200 and "/api/clientes/{id}/facturas" in oa["paths"])
+    # restrict bloquea borrado de Cliente 1 (Pago depende) y revierte transacción (no borra Facturas ni set_null Auditor)
+    c, del_err, _ = req("DELETE", f"/api/clientes/{cl1['id']}")
+    check("on_delete restrict impide borrar y muestra modelo dependiente", c == 409 and "Pago" in del_err["error"]["message"], str(del_err))
+    c, chk_f, _ = req("GET", f"/api/facturas/{f1['id']}")
+    check("rollback atómico tras fallo de restrict: facturas siguen intactas", c == 200, str(chk_f))
+    # Borramos el pago y ahora DELETE Cliente 1 hace cascade en Facturas y set_null en Auditor
+    c, _, _ = req("DELETE", f"/api/pagos/{pg1['id']}")
+    check("borrar Pago devuelve 204", c == 204)
+    c, _, _ = req("DELETE", f"/api/clientes/{cl1['id']}")
+    check("on_delete cascade + set_null borran Cliente y Facturas", c == 204)
+    c, f_gone, _ = req("GET", f"/api/facturas/{f1['id']}")
+    check("on_delete cascade eliminó Factura hija", c == 404)
+    c, au_after, _ = req("GET", f"/api/auditores/{au1['id']}")
+    check("on_delete set_null puso factura_ref en null", c == 200 and au_after["factura_ref"] is None, str(au_after))
+    c, ui_html, _ = req("GET", "/")
+    check("panel incluye Filtros, Imprimir y @media print y dice .dpx", c == 200 and "id=\"fbar\"" in ui_html and "Imprimir" in ui_html and "@media print" in ui_html and "desde el .dpx" in ui_html)
+    # Comprobar estado HTTP 401 correcto (no 401 OK)
+    import http.client
+    v11auth = os.path.join(v11dir, "auth.dpx")
+    shutil.copy(os.path.join(ROOT, "examples", "hotel.dpx"), v11auth)
+    proc22, _, P22 = start(v11auth, "--token", "0123456789abcdef0123456789abcdef")
+    conn = http.client.HTTPConnection("127.0.0.1", P22, timeout=5)
+    conn.request("GET", "/api/habitaciones")
+    resp = conn.getresponse(); resp.read(); conn.close()
+    check("HTTP reason phrase para 401 es Unauthorized", resp.status == 401 and resp.reason == "Unauthorized", f"{resp.status} {resp.reason}")
+    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (hdir, d2, d3): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (rdir, adir, fdir): shutil.rmtree(d_, ignore_errors=True)
     shutil.rmtree(tdir, ignore_errors=True)

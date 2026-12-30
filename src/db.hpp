@@ -416,9 +416,67 @@ class Database {
     return sqlite3_changes(db_) > 0;
   }
 
+  // Elimina un registro aplicando on_delete (restrict, set_null, cascade) dentro de una única transacción.
+  bool remove(const App& app, const Model& m, long long id) {
+    std::lock_guard<std::mutex> g(mu_);
+    exec("BEGIN IMMEDIATE");
+    try {
+      std::set<std::pair<std::string, long long>> visiting;
+      bool ok = removeLocked(app, m, id, 0, visiting);
+      exec("COMMIT");
+      return ok;
+    } catch (...) {
+      try { exec("ROLLBACK"); } catch (...) {}
+      throw;
+    }
+  }
+
  private:
   sqlite3* db_ = nullptr;
   std::mutex mu_;
+
+  bool removeLocked(const App& app, const Model& m, long long id, int depth, std::set<std::pair<std::string, long long>>& visiting) {
+    if (depth > 32) throw DbError("demasiados niveles de borrado en cascada (posible ciclo)", true, true);
+    auto key = std::make_pair(m.route, id);
+    if (visiting.count(key)) return true;
+    Json tmp;
+    if (!getLocked(m, id, tmp)) return false;
+    visiting.insert(key);
+    for (auto& cm : app.models) {
+      for (auto& cf : cm.fields) {
+        if (cf.computed || cf.type != Type::Ref || cf.refModel != m.name) continue;
+        if (cf.onDelete == OnDelete::Restrict) {
+          Stmt chk(db_, "SELECT id FROM " + q(cm.route) + " WHERE " + q(cf.name) + " = ? LIMIT 1");
+          bind(chk, {Param::Int(id)});
+          if (chk.step() == SQLITE_ROW) {
+            long long otherId = sqlite3_column_int64(chk.s, 0);
+            if (!(cm.route == m.route && otherId == id)) {
+              throw DbError("no se puede eliminar: otros registros en '" + cm.name + "' dependen de este", true, true);
+            }
+          }
+        } else if (cf.onDelete == OnDelete::SetNull) {
+          Stmt up(db_, "UPDATE " + q(cm.route) + " SET " + q(cf.name) + " = NULL WHERE " + q(cf.name) + " = ?");
+          bind(up, {Param::Int(id)});
+          up.stepDone();
+        } else if (cf.onDelete == OnDelete::Cascade) {
+          std::vector<long long> childIds;
+          {
+            Stmt sel(db_, "SELECT id FROM " + q(cm.route) + " WHERE " + q(cf.name) + " = ?");
+            bind(sel, {Param::Int(id)});
+            while (sel.step() == SQLITE_ROW) {
+              long long cid = sqlite3_column_int64(sel.s, 0);
+              if (!(cm.route == m.route && cid == id)) childIds.push_back(cid);
+            }
+          }
+          for (long long cid : childIds) removeLocked(app, cm, cid, depth + 1, visiting);
+        }
+      }
+    }
+    Stmt st(db_, "DELETE FROM " + q(m.route) + " WHERE id=?");
+    bind(st, {Param::Int(id)});
+    st.stepDone();
+    return sqlite3_changes(db_) > 0;
+  }
 
   struct Stmt {
     sqlite3_stmt* s = nullptr;
@@ -452,7 +510,11 @@ class Database {
   static std::string refClause(const App& app, const Field& f) {
     if (f.type != Type::Ref) return "";
     const Model* t = app.findModel(f.refModel);
-    return t ? " REFERENCES " + q(t->route) + "(id)" : "";
+    if (!t) return "";
+    std::string c = " REFERENCES " + q(t->route) + "(id)";
+    if (f.onDelete == OnDelete::Cascade) c += " ON DELETE CASCADE";
+    else if (f.onDelete == OnDelete::SetNull) c += " ON DELETE SET NULL";
+    return c;
   }
   void exec(const std::string& sql) {
     char* err = nullptr;
