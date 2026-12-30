@@ -74,3 +74,23 @@ jobs:
           files: |
             dpx-*.zip
             dpx-*.zip.sha256
+
+  build-vsix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Empaquetar extensión VS Code
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          VSIX="detoprox-${V}.vsix"
+          (cd editors/vscode && npx --yes @vscode/vsce package --skip-license -o "../../$VSIX")
+          sha256sum "$VSIX" > "$VSIX.sha256"
+      - name: Publicar VSIX en el release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            detoprox-*.vsix
+            detoprox-*.vsix.sha256
