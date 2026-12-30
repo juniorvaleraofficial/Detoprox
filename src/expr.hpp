@@ -54,6 +54,7 @@ struct ExprError : std::runtime_error {
 
 // ---------------------------------------------------------------- evaluación
 using Env = std::function<Val(const std::string&)>;
+using CallEnv = std::function<Val(const std::string& fn, const std::vector<std::string>& identArgs)>;
 
 namespace detail {
 inline size_t charCount(const std::string& s) {
@@ -104,12 +105,12 @@ inline std::string trimStr(const std::string& s) {
 }
 }  // namespace detail
 
-inline Val evalExpr(const Expr& e, const Env& env) {
+inline Val evalExpr(const Expr& e, const Env& env, const CallEnv& callEnv = nullptr) {
   switch (e.kind) {
     case Expr::Lit: return e.lit;
     case Expr::Ident: return env(e.name);
     case Expr::Unary: {
-      Val v = evalExpr(*e.args[0], env);
+      Val v = evalExpr(*e.args[0], env, callEnv);
       if (v.k == Val::Null) return Val::null();
       if (e.name == "-") return Val::num(-v.n);
       return Val::boolean(!v.b);  // not
@@ -118,14 +119,14 @@ inline Val evalExpr(const Expr& e, const Env& env) {
       const std::string& op = e.name;
       if (op == "and" || op == "or") {  // lógica de tres valores con cortocircuito
         bool isAnd = op == "and";
-        Val l = evalExpr(*e.args[0], env);
+        Val l = evalExpr(*e.args[0], env, callEnv);
         if (l.k == Val::Bool && l.b != isAnd) return Val::boolean(!isAnd);
-        Val r = evalExpr(*e.args[1], env);
+        Val r = evalExpr(*e.args[1], env, callEnv);
         if (r.k == Val::Bool && r.b != isAnd) return Val::boolean(!isAnd);
         if (l.k == Val::Null || r.k == Val::Null) return Val::null();
         return Val::boolean(isAnd);
       }
-      Val l = evalExpr(*e.args[0], env), r = evalExpr(*e.args[1], env);
+      Val l = evalExpr(*e.args[0], env, callEnv), r = evalExpr(*e.args[1], env, callEnv);
       if (op == "==" || op == "!=") {  // contra vacío se compara la «vacuidad»: x == null
         bool eq;
         if (l.k == Val::Null || r.k == Val::Null) eq = l.k == r.k;
@@ -150,14 +151,21 @@ inline Val evalExpr(const Expr& e, const Env& env) {
     }
     case Expr::Call: {
       const std::string& f = e.name;
+      if (f == "child_count" || f == "child_sum") {
+        if (!callEnv) return Val::num(0);
+        std::vector<std::string> ids;
+        ids.reserve(e.args.size());
+        for (auto& x : e.args) ids.push_back(x->name);
+        return callEnv(f, ids);
+      }
       if (f == "if") {
-        Val c = evalExpr(*e.args[0], env);
+        Val c = evalExpr(*e.args[0], env, callEnv);
         if (c.k == Val::Null) return Val::null();
-        return evalExpr(*e.args[c.b ? 1 : 2], env);
+        return evalExpr(*e.args[c.b ? 1 : 2], env, callEnv);
       }
       if (f == "coalesce") {  // evaluación perezosa: si el primero no es vacío lo devuelve sin evaluar el segundo
-        Val first = evalExpr(*e.args[0], env);
-        return first.k != Val::Null ? first : evalExpr(*e.args[1], env);
+        Val first = evalExpr(*e.args[0], env, callEnv);
+        return first.k != Val::Null ? first : evalExpr(*e.args[1], env, callEnv);
       }
       if (f == "today") {
         std::time_t t = std::time(nullptr);
@@ -176,7 +184,7 @@ inline Val evalExpr(const Expr& e, const Env& env) {
         return Val::str(buf);
       }
       std::vector<Val> a;
-      for (auto& x : e.args) a.push_back(evalExpr(*x, env));
+      for (auto& x : e.args) a.push_back(evalExpr(*x, env, callEnv));
       for (auto& v : a) if (v.k == Val::Null) return Val::null();
       if (f == "len") return Val::num((double)detail::charCount(a[0].s));
       if (f == "lower") return Val::str(detail::ascii(a[0].s, false));
@@ -209,12 +217,13 @@ struct TypeEnv {
   std::function<bool(const std::string&, EType&)> lookup;       // tipo de un campo (false = no existe)
   std::function<std::string(const std::string&)> unknown;       // mensaje completo para un campo desconocido
   std::function<std::string(const std::string&)> hintFn;        // sugerencia para una función desconocida
+  std::function<bool(const Expr&, EType&)> checkSpecial;        // funciones especiales multimodelo (child_count, child_sum)
 };
 
 namespace detail {
 struct FnSig { const char* name; int minArgs, maxArgs; };
 inline const std::vector<std::string>& fnNames() {
-  static const std::vector<std::string> n = {"len", "lower", "upper", "trim", "contains", "startswith", "endswith", "abs", "round", "min", "max", "if", "coalesce", "today", "now", "days_between"};
+  static const std::vector<std::string> n = {"len", "lower", "upper", "trim", "contains", "startswith", "endswith", "abs", "round", "min", "max", "if", "coalesce", "today", "now", "days_between", "child_count", "child_sum"};
   return n;
 }
 }  // namespace detail
@@ -266,10 +275,13 @@ inline EType typeCheck(const Expr& e, const TypeEnv& env) {
     }
     case Expr::Call: {
       const std::string& f = e.name;
+      EType sp;
+      if (env.checkSpecial && env.checkSpecial(e, sp)) return sp;
+      if (f == "child_count" || f == "child_sum") fail("'" + f + "' solo puede usarse dentro de un modelo.");
       const auto& names = detail::fnNames();
       if (std::find(names.begin(), names.end(), f) == names.end()) {
         std::string h = env.hintFn ? env.hintFn(f) : "";
-        fail("función desconocida '" + f + "'." + h + " Funciones: len, lower, upper, trim, contains, startswith, endswith, abs, round, min, max, if, coalesce, today, now, days_between.");
+        fail("función desconocida '" + f + "'." + h + " Funciones: len, lower, upper, trim, contains, startswith, endswith, abs, round, min, max, if, coalesce, today, now, days_between, child_count, child_sum.");
       }
       size_t n = e.args.size();
       auto arity = [&](size_t lo, size_t hi) {

@@ -97,7 +97,7 @@ La API exige sesión si el servidor tiene un token maestro (`--token T` o `DPX_T
 
 ```json
 { "auth": true, "name": "ana", "role": "recepcion", "super": false,
-  "can": { "reservas": { "read": true, "create": true, "update": true, "delete": false, "denyEnter": ["cancelada"] } } }
+  "can": { "reservas": { "read": true, "create": true, "update": true, "delete": false, "denyEnter": ["cancelada"], "ownerField": "creado_por", "ownOnly": ["read", "update"] } } }
 ```
 
 **Inicio de sesión (para personas):** `POST /_login` con `{"user": "ana", "password": "…"}` devuelve `{"token", "expires", "name", "role"}`; ese `token` se usa como cualquier otro (`Authorization: Bearer …`) hasta que caduca (12 h por defecto, `--session-hours`). `POST /_logout` lo cierra. Un fallo siempre responde igual (`401 usuario o contraseña incorrectos`, exista o no el usuario). Tras 5 fallos de un usuario (o 10 de una IP) responde `429 too_many_attempts` con `Retry-After` en segundos. La contraseña se fija con `dpx users passwd`.
@@ -109,9 +109,9 @@ dpx users add ana app.dpx --role recepcion      # imprime el token una sola vez
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/reservas
 ```
 
-## Reglas entre registros
+## Reglas entre registros y permisos por registro (`1.2.0`)
 
-Un `no_overlap` incumplido devuelve `422 validation` con `details: [{"field": "<campo de inicio>", "message": "…"}]`; en una importación CSV, `422 import_failed` con la fila. Ver [LANGUAGE](LANGUAGE.md#reglas-entre-registros).
+Un `no_overlap`, `max_count` o `max_sum` incumplido devuelve `422 validation` con `details: [{"field": "<campo>", "message": "…"}]`; en una importación CSV, `422 import_failed` con la fila. Cuando un rol solo tiene `read own`, `update own` o `delete own`, los listados, resúmenes, CSV y rutas anidadas filtran automáticamente por el campo `owner` del usuario actual, y los accesos o cambios de propietario ajenos devuelven `403 forbidden`. Las condiciones `on [desde ->] estado require cond` devuelven `422 validation` si evalúan a falso o `null`. Ver [LANGUAGE](LANGUAGE.md#reglas-entre-registros).
 
 ## Campos calculados y reglas
 

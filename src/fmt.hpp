@@ -17,7 +17,7 @@ inline bool isPlainIdent(const std::string& s) {
   unsigned char c0 = (unsigned char)s[0];
   if (!(std::isalpha(c0) || c0 == '_')) return false;
   for (unsigned char c : s) if (!(std::isalnum(c) || c == '_')) return false;
-  static const char* avoid[] = {"message", "per", "ignoring", "on", "set", "flow", "access", "unique", "no_overlap", "check"};
+  static const char* avoid[] = {"message", "per", "ignoring", "on", "set", "require", "own", "owner", "flow", "access", "unique", "no_overlap", "max_count", "max_sum", "check"};
   for (auto* k : avoid) if (s == k) return false;
   return true;
 }
@@ -107,6 +107,7 @@ inline std::string formatDpx(const App& app, const std::string& originalSrc = ""
       }
       if (f.required) o << " required";
       if (f.unique) o << " unique";
+      if (f.owner) o << " owner";
       if (f.onDelete != OnDelete::Restrict) o << " on_delete " << onDeleteName(f.onDelete);
       if (f.defval) {
         o << " default ";
@@ -144,6 +145,13 @@ inline std::string formatDpx(const App& app, const std::string& originalSrc = ""
       for (auto& a : fl.actions) {
         o << "    on " << detail::fmtState(a.state) << " set " << a.target << " = " << a.src << "\n";
       }
+      for (auto& g : fl.guards) {
+        o << "    on ";
+        if (!g.from.empty()) o << detail::fmtState(g.from) << " -> ";
+        o << detail::fmtState(g.state) << " require " << g.src;
+        if (!g.message.empty()) o << " message " << Json::str(g.message).dump();
+        o << "\n";
+      }
       o << "  }\n";
     }
 
@@ -170,6 +178,23 @@ inline std::string formatDpx(const App& app, const std::string& originalSrc = ""
       if (!ov.message.empty()) o << " message " << Json::str(ov.message).dump();
       o << "\n";
     }
+    for (auto& mr : m.maxRules) {
+      if (!anyRule) { o << "\n"; anyRule = true; }
+      if (mr.isSum) o << "  max_sum " << mr.field << ", " << detail::fmtNum(mr.maxSum);
+      else o << "  max_count " << mr.maxCount;
+      if (!mr.per.empty()) {
+        o << " per ";
+        for (size_t i = 0; i < mr.per.size(); i++) { if (i) o << ", "; o << mr.per[i]; }
+      }
+      if (!mr.ignoreField.empty()) {
+        o << " ignoring " << mr.ignoreField;
+        for (size_t i = 0; i < mr.ignoreValues.size(); i++) {
+          o << (i ? ", " : " ") << detail::fmtState(mr.ignoreValues[i]);
+        }
+      }
+      if (!mr.message.empty()) o << " message " << Json::str(mr.message).dump();
+      o << "\n";
+    }
     for (size_t ci = 0; ci < m.checks.size(); ci++) {
       if (emittedCheck[ci]) continue;
       if (!anyRule) { o << "\n"; anyRule = true; }
@@ -182,11 +207,19 @@ inline std::string formatDpx(const App& app, const std::string& originalSrc = ""
       o << "\n  access {\n";
       for (const char* act : {"read", "create", "update", "delete"}) {
         auto it = m.access.actions.find(act);
-        if (it == m.access.actions.end()) continue;
-        std::string a = act;
-        o << "    " << a << std::string(7 - a.size(), ' ');
-        for (size_t i = 0; i < it->second.size(); i++) { if (i) o << ", "; o << it->second[i].name; }
-        o << "\n";
+        if (it != m.access.actions.end()) {
+          std::string a = act;
+          o << "    " << a << std::string(7 - a.size(), ' ');
+          for (size_t i = 0; i < it->second.size(); i++) { if (i) o << ", "; o << it->second[i].name; }
+          o << "\n";
+        }
+        auto oit = m.access.ownActions.find(act);
+        if (oit != m.access.ownActions.end()) {
+          std::string a = act;
+          o << "    " << a << std::string(7 - a.size(), ' ') << "own ";
+          for (size_t i = 0; i < oit->second.size(); i++) { if (i) o << ", "; o << oit->second[i].name; }
+          o << "\n";
+        }
       }
       for (auto& kv : m.access.enter) {
         o << "    enter " << detail::fmtState(kv.first) << " ";

@@ -348,6 +348,102 @@ int main() {
     CHECK(f1.find("# Header") == 0 && f1.find("on_delete cascade") != std::string::npos && f1.find("\"en curso\"") != std::string::npos);
   }
 
+  // ---- v1.2.0: owner, access own, flow require, max_count/max_sum, child_count/child_sum
+  // Caso válido sin ambigüedad de refs
+  {
+    std::string raw = R"(roles vend, sup
+model Cliente {
+  nombre: text required
+  owner_u: text owner
+  num_pagos: int = child_count(Pago, cliente)
+  total_pagos: decimal = child_sum(Pago, monto, cliente)
+  num_ref: int = child_count(Nota)
+  sum_ref: decimal = child_sum(Nota, pts)
+  access {
+    read sup
+    read own vend
+    create vend, sup
+    update own vend
+    update sup
+    delete own vend
+  }
+}
+model Nota {
+  cliente: ref Cliente required
+  pts: int
+}
+model Pago {
+  cliente: ref Cliente required
+  otro: ref Cliente
+  monto: decimal required min(1)
+  estado: enum("borrador", "confirmado", "anulado") default "borrador"
+  motivo: text
+  owner_u: text owner
+  flow estado {
+    borrador -> confirmado, anulado
+    confirmado -> anulado
+    on confirmado require monto > 0 message "Monto debe ser positivo"
+    on confirmado -> anulado require motivo != "" message "Indica motivo"
+  }
+  max_count 3 per cliente ignoring estado anulado message "Max 3"
+  max_sum monto, 1000 per cliente ignoring estado anulado message "Tope superado"
+  access {
+    read sup
+    read own vend
+    create vend
+    update own vend
+    delete own vend
+  }
+}
+)";
+    App a1 = parse(raw, "v12.dpx");
+    const auto& cl = a1.models[0];
+    const auto& pg = a1.models[2];
+    CHECK(cl.ownerField == "owner_u" && cl.find("owner_u")->owner);
+    CHECK(cl.access.ownActions.count("read") && cl.access.ownActions.count("update") && cl.access.ownActions.count("delete"));
+    CHECK(pg.flows.size() == 1 && pg.flows[0].guards.size() == 2);
+    CHECK(pg.flows[0].guards[0].from.empty() && pg.flows[0].guards[0].state == "confirmado" && pg.flows[0].guards[0].message == "Monto debe ser positivo");
+    CHECK(pg.flows[0].guards[1].from == "confirmado" && pg.flows[0].guards[1].state == "anulado" && pg.flows[0].guards[1].message == "Indica motivo");
+    CHECK(pg.maxRules.size() == 2 && !pg.maxRules[0].isSum && pg.maxRules[0].maxCount == 3 && pg.maxRules[1].isSum && pg.maxRules[1].maxSum == 1000.0);
+    // Round-trip e idempotencia de formatDpx
+    std::string f1 = dpx::formatDpx(a1, raw);
+    App a2 = parse(f1, "v12.dpx");
+    std::string f2 = dpx::formatDpx(a2, f1);
+    CHECK(f1 == f2);
+    CHECK(f1.find("text owner") != std::string::npos);
+    CHECK(f1.find("read   own vend") != std::string::npos);
+    CHECK(f1.find("on confirmado require ") != std::string::npos);
+    CHECK(f1.find("on confirmado -> anulado require ") != std::string::npos);
+    CHECK(f1.find("max_count 3 per cliente ignoring estado anulado message \"Max 3\"") != std::string::npos);
+    CHECK(f1.find("max_sum monto, 1000 per cliente ignoring estado anulado message \"Tope superado\"") != std::string::npos);
+  }
+  // Errores de owner / own / require / max_* / child_*
+  CHECK(parseFails("model P {\n  x: int owner\n}", 2, 10, "'owner' solo aplica a campos 'text'"));
+  CHECK(parseFails("model P {\n  a: text owner\n  b: text owner\n}", 3, 11, "ya tiene un campo 'owner'"));
+  CHECK(parseFails("model P {\n  a: text owner default \"x\"\n}", 2, 3, "no puede combinarse con 'default'"));
+  CHECK(parseFails("roles a\nmodel P {\n  u: text owner\n  access {\n    create own a\n  }\n}", 5, 12, "'own' solo aplica a read, update o delete"));
+  CHECK(parseFails("roles a\nmodel P {\n  x: text\n  access {\n    read own a\n  }\n}", 5, 5, "declare un campo 'text owner'"));
+  CHECK(parseFails("roles a\nmodel P {\n  u: text owner\n  access {\n    read own admin\n  }\n}", 5, 14, "siempre tiene acceso total"));
+  CHECK(parseFails("roles a\nmodel P {\n  u: text owner\n  access {\n    read a\n    read own a\n  }\n}", 6, 14, "ya tiene acceso total"));
+  CHECK(parseFails("roles a\nmodel P {\n  u: text owner\n  access {\n    read any\n    read own a\n  }\n}", 6, 14, "ya tiene acceso total"));
+  CHECK(parseFails("model P {\n  e: enum(\"a\", \"b\") default \"a\"\n  flow e {\n    a -> b\n    on b -> a require true\n  }\n}", 5, 13, "la transición 'b -> a' no existe"));
+  CHECK(parseFails("model P {\n  e: enum(\"a\", \"b\") default \"a\"\n  n: int\n  flow e {\n    a -> b\n    on b require n + 1\n  }\n}", 6, 20, "debe dar verdadero/falso"));
+  CHECK(parseFails("model P {\n  x: text\n  max_count 0\n}", 3, 13, "entero ≥ 1"));
+  CHECK(parseFails("model P {\n  x: text\n  max_count -1\n}", 3, 13, "entero ≥ 1"));
+  CHECK(parseFails("model P {\n  x: text\n  max_count 1.5\n}", 3, 13, "entero ≥ 1"));
+  CHECK(parseFails("model P {\n  monto: decimal\n  max_sum monto, 0\n}", 3, 18, "mayor que 0"));
+  CHECK(parseFails("model P {\n  t: text\n  max_sum t, 100\n}", 3, 11, "campo numérico"));
+  CHECK(parseFails("model P {\n  n: int\n  c: int = n + 1\n  max_sum c, 100\n}", 4, 11, "campo calculado"));
+  CHECK(parseFails("model P {\n  g: text\n  max_count 2 per g, g\n}", 3, 22, "repetido en 'per'"));
+  CHECK(parseFails("model P {\n  monto: decimal\n  max_sum monto, 100 per monto\n}", 3, 26, "ya es el campo sumado"));
+  CHECK(parseFails("model P {\n  e: enum(\"a\", \"b\")\n  max_count 2 ignoring e c\n}", 3, 26, "no es un valor de 'e'"));
+  CHECK(parseFails("model P {\n  c: int = child_count(Nope)\n}", 2, 24, "no existe"));
+  CHECK(parseFails("model A { x: text }\nmodel P {\n  c: int = child_count(A)\n}", 3, 24, "no tiene ningún campo 'ref P'"));
+  CHECK(parseFails("model P {\n  c: int = child_count(A)\n}\nmodel A {\n  p1: ref P\n  p2: ref P\n}", 2, 12, "tiene varias referencias"));
+  CHECK(parseFails("model P {\n  c: int = child_count(A, bad)\n}\nmodel A {\n  p1: ref P\n}", 2, 27, "no es un campo 'ref P'"));
+  CHECK(parseFails("model P {\n  s: decimal = child_sum(A, calc)\n}\nmodel A {\n  p: ref P\n  n: int\n  calc: int = n * 2\n}", 2, 29, "campo calculado"));
+  CHECK(parseFails("model P {\n  s: decimal = child_sum(A, txt)\n}\nmodel A {\n  p: ref P\n  txt: text\n}", 2, 29, "campo numérico"));
+
   std::printf("%d/%d comprobaciones OK\n", total - fails, total);
   return fails ? 1 : 0;
 }

@@ -168,10 +168,16 @@ class Service {
       j.set("super", Json::boolean(who.super));
       j.set("session", Json::boolean(who.session));
       for (auto& m : rt->app.models) {
-        Json c = Json::obj(), deny = Json::arr();
-        for (const char* a : {"read", "create", "update", "delete"}) c.set(a, Json::boolean(can(rt->app, who, m, a)));
+        Json c = Json::obj(), deny = Json::arr(), ownOnly = Json::arr();
+        for (const char* a : {"read", "create", "update", "delete"}) {
+          Perm pm = accessLevel(rt->app, who, m, a);
+          c.set(a, Json::boolean(pm != Perm::None));
+          if (pm == Perm::Own) ownOnly.push(Json::str(a));
+        }
         for (auto& fl : m.flows) for (auto& st : fl.order) if (authReq && !canEnter(who, m, st)) deny.push(Json::str(st));
         c.set("denyEnter", std::move(deny));
+        c.set("ownerField", m.ownerField.empty() ? Json::null() : Json::str(m.ownerField));
+        c.set("ownOnly", std::move(ownOnly));
         perm.set(m.route, std::move(c));
       }
       j.set("can", std::move(perm));
@@ -563,13 +569,27 @@ class Service {
     for (auto& r : rs) if (r.name == "any" || r.name == w.role) return true;
     return false;
   }
-  bool can(const App& app, const Identity& w, const Model& m, const std::string& action) {
-    if (!authRequired(app)) return true;
-    if (!w.authed) return false;
-    if (w.super || w.role == "admin") return true;
-    if (!m.access.declared) return app.roles.empty();  // con roles declarados, un modelo sin `access` es solo para admin
+  enum class Perm { None, Own, All };
+  Perm accessLevel(const App& app, const Identity& w, const Model& m, const std::string& action) {
+    if (!authRequired(app)) return Perm::All;
+    if (!w.authed) return Perm::None;
+    if (w.super || w.role == "admin") return Perm::All;
+    if (!m.access.declared) return app.roles.empty() ? Perm::All : Perm::None;  // con roles declarados, un modelo sin `access` es solo para admin
     auto it = m.access.actions.find(action);
-    return it != m.access.actions.end() && roleIn(it->second, w);  // acción no listada: solo admin
+    if (it != m.access.actions.end() && roleIn(it->second, w)) return Perm::All;
+    if (!m.ownerField.empty()) {
+      auto oit = m.access.ownActions.find(action);
+      if (oit != m.access.ownActions.end() && roleIn(oit->second, w)) return Perm::Own;
+    }
+    return Perm::None;
+  }
+  bool can(const App& app, const Identity& w, const Model& m, const std::string& action) {
+    return accessLevel(app, w, m, action) != Perm::None;
+  }
+  static bool isOwner(const Model& m, const Json& row, const Identity& w) {
+    if (m.ownerField.empty()) return false;
+    const Json* ov = row.find(m.ownerField);
+    return ov && ov->kind == Json::Str && ov->s == w.name;
   }
   bool canEnter(const Identity& w, const Model& m, const std::string& state) {
     if (w.super || w.role == "admin") return true;
@@ -583,7 +603,11 @@ class Service {
   }
   static Response forbidden(const Identity& w, const Model& m, const std::string& action) {
     auto it = m.access.actions.find(action);
-    std::string who = it != m.access.actions.end() ? "permitido para: " + roleList(it->second) + ", admin" : "solo admin";
+    auto oit = m.access.ownActions.find(action);
+    std::string parts;
+    if (it != m.access.actions.end()) parts += roleList(it->second);
+    if (oit != m.access.ownActions.end()) parts += (parts.empty() ? "" : ", ") + roleList(oit->second) + " (propios)";
+    std::string who = parts.empty() ? "solo admin" : "permitido para: " + parts + ", admin";
     return fail(403, "forbidden", "el rol '" + w.role + "' no tiene permiso de '" + action + "' sobre " + m.route + " (" + who + ")");
   }
   static Response forbiddenEnter(const Identity& w, const Model& m, const std::string& state) {
@@ -757,8 +781,28 @@ class Service {
     return Json::null();
   }
 
+  CallEnv makeCallEnv(const App& app, const Model& m, long long recordId) const {
+    return [this, &app, &m, recordId](const std::string& fn, const std::vector<std::string>& args) -> Val {
+      if (recordId <= 0 || !db_ || args.empty()) return Val::num(0);
+      const Model* cm = app.findModel(args[0]);
+      if (!cm) return Val::num(0);
+      bool isSum = fn == "child_sum";
+      std::string sumCol = isSum && args.size() >= 2 ? args[1] : "";
+      size_t refIdx = isSum ? 2 : 1;
+      std::string refCol;
+      if (args.size() > refIdx) {
+        refCol = args[refIdx];
+      } else {
+        for (auto& cf : cm->fields)
+          if (!cf.computed && cf.type == Type::Ref && cf.refModel == m.name) { refCol = cf.name; break; }
+      }
+      if (refCol.empty()) return Val::num(0);
+      return Val::num(db_->childAgg(*cm, refCol, recordId, sumCol));
+    };
+  }
+
   // Devuelve el registro con los campos calculados evaluados, en el orden declarado.
-  static Json withComputed(const Model& m, const Json& row) {
+  static Json withComputed(const Model& m, const Json& row, const CallEnv& callEnv = nullptr) {
     bool any = false;
     for (auto& f : m.fields) if (f.computed) any = true;
     if (!any) return row;
@@ -768,12 +812,18 @@ class Service {
     if (const Json* id = row.find("id")) out.set("id", *id);
     for (auto& f : m.fields) {
       if (!f.computed) { const Json* v = row.find(f.name); out.set(f.name, v ? *v : Json::null()); continue; }
-      Val v = evalExpr(*f.expr, [&](const std::string& n) { auto it = env.find(n); return it == env.end() ? Val::null() : it->second; });
+      Val v = evalExpr(*f.expr, [&](const std::string& n) { auto it = env.find(n); return it == env.end() ? Val::null() : it->second; }, callEnv);
       Json j = valToJson(f, v);
       env[f.name] = toVal(j);
       out.set(f.name, std::move(j));
     }
     return out;
+  }
+
+  Json withComputedRow(const App& app, const Model& m, const Json& row) const {
+    const Json* idJ = row.find("id");
+    long long id = (idJ && idJ->kind == Json::Num) ? (long long)idJ->n : 0;
+    return withComputed(m, row, makeCallEnv(app, m, id));
   }
 
   // Registro resultante de aplicar `vals` sobre `base` (o sobre vacío al crear), solo campos guardados.
@@ -790,13 +840,13 @@ class Service {
   }
 
   // Evalúa las reglas `check`. Un resultado vacío (campo sin valor) no falla, como en SQL.
-  static bool runChecks(const Model& m, const Json& full, Json& details, int row = 0) {
+  static bool runChecks(const Model& m, const Json& full, Json& details, int row = 0, const CallEnv& callEnv = nullptr) {
     if (m.checks.empty()) return true;
     std::map<std::string, Val> env;
     for (auto& kv : full.o) env[kv.first] = toVal(kv.second);
     Env lookup = [&](const std::string& n) { auto it = env.find(n); return it == env.end() ? Val::null() : it->second; };
     for (auto& c : m.checks) {
-      Val v = evalExpr(*c.expr, lookup);
+      Val v = evalExpr(*c.expr, lookup, callEnv);
       if (v.k == Val::Bool && !v.b) addErr(details, c.field, c.message.empty() ? "no cumple la regla: " + c.src : c.message, row);
     }
     return details.a.empty();
@@ -812,14 +862,14 @@ class Service {
   }
 
   // Flujos de estado: al crear exige el estado inicial; al actualizar solo admite las transiciones
-  // declaradas. Al entrar en un estado aplica sus acciones `on <estado> set campo = expr`
-  // (se ejecutan en orden y cada una ve el resultado de la anterior).
-  static bool applyFlows(const Model& m, const Json* base, Values& vals, Json& details, int row = 0, std::vector<std::string>* entered = nullptr) {
+  // declaradas. Al entrar en un estado aplica sus acciones `on <estado> set campo = expr` y luego
+  // comprueba sus condiciones `on [desde ->] <estado> require cond`.
+  static bool applyFlows(const Model& m, const Json* base, Values& vals, Json& details, int row = 0, std::vector<std::string>* entered = nullptr, const CallEnv& callEnv = nullptr) {
     for (auto& fl : m.flows) {
       const Field* f = m.find(fl.field);
       const Param* np = nullptr;
       for (auto& v : vals) if (v.first == f) np = &v.second;
-      std::string entering;
+      std::string entering, fromState;
       if (!base) {
         if (!np || np->k == Param::N) { addErr(details, f->name, "el estado no puede quedar vacío; al crear debe ser '" + fl.initial + "'", row); continue; }
         if (np->t != fl.initial) { addErr(details, f->name, "al crear, el estado inicial debe ser '" + fl.initial + "' (no '" + np->t + "')", row); continue; }
@@ -829,6 +879,7 @@ class Service {
         const Json* old = base->find(f->name);
         if (!old || old->kind != Json::Str) entering = np->t;  // sin estado previo: se acepta cualquiera
         else if (old->s != np->t) {
+          fromState = old->s;
           const std::vector<std::string>* nx = fl.from(old->s);
           if (nx && std::find(nx->begin(), nx->end(), np->t) != nx->end()) entering = np->t;
           else {
@@ -844,10 +895,10 @@ class Service {
       if (entered) entered->push_back(entering);
       for (auto& a : fl.actions) {
         if (a.state != entering) continue;
-        Json rec = withComputed(m, recordFromValues(m, base, vals));
+        Json rec = withComputed(m, recordFromValues(m, base, vals), callEnv);
         std::map<std::string, Val> env;
         for (auto& kv : rec.o) env[kv.first] = toVal(kv.second);
-        Val v = evalExpr(*a.expr, [&](const std::string& n) { auto it = env.find(n); return it == env.end() ? Val::null() : it->second; });
+        Val v = evalExpr(*a.expr, [&](const std::string& n) { auto it = env.find(n); return it == env.end() ? Val::null() : it->second; }, callEnv);
         Json patch = Json::obj();
         patch.set(a.target, valToRaw(v));
         Values pv;
@@ -861,6 +912,20 @@ class Service {
           bool done = false;
           for (auto& cur : vals) if (cur.first == p.first) { cur.second = p.second; done = true; }
           if (!done) vals.push_back(p);
+        }
+      }
+      if (!fl.guards.empty()) {
+        Json rec = withComputed(m, recordFromValues(m, base, vals), callEnv);
+        std::map<std::string, Val> env;
+        for (auto& kv : rec.o) env[kv.first] = toVal(kv.second);
+        Env lookup = [&](const std::string& n) { auto it = env.find(n); return it == env.end() ? Val::null() : it->second; };
+        for (auto& g : fl.guards) {
+          if (g.state != entering) continue;
+          if (!g.from.empty() && g.from != fromState) continue;
+          Val v = evalExpr(*g.expr, lookup, callEnv);
+          if (!(v.k == Val::Bool && v.b)) {
+            addErr(details, f->name, g.message.empty() ? ("no se cumple la condición para pasar a '" + entering + "': " + g.src) : g.message, row);
+          }
         }
       }
     }
@@ -878,16 +943,39 @@ class Service {
     return details.a.empty();
   }
 
+  static bool enforceCreateOwner(const Model& m, Json& body, const Identity& who, Response& err) {
+    if (m.ownerField.empty() || !who.authed || body.kind != Json::Obj) return true;
+    const Json* ov = body.find(m.ownerField);
+    if (!who.super && who.role != "admin") {
+      if (ov && !ov->isNull()) {
+        if (ov->kind != Json::Str || (!ov->s.empty() && ov->s != who.name)) {
+          err = fail(403, "forbidden", "no puedes asignar registros a otro usuario");
+          return false;
+        }
+      }
+      body.set(m.ownerField, Json::str(who.name));
+    } else if (!ov || ov->isNull() || (ov->kind == Json::Str && ov->s.empty())) {
+      body.set(m.ownerField, Json::str(who.name));
+    }
+    return true;
+  }
+
   Response crud(const App& app, const Model& m, const Request& rq, const std::string& idPart, bool hasId, const Identity& who) {
     if (!hasId || idPart.empty()) {
       if (hasId) return fail(404, "not_found", "ruta no encontrada");
-      if (rq.method == "GET") return list(m, rq);
+      if (rq.method == "GET") {
+        std::vector<ListQuery::Filter> extra;
+        if (accessLevel(app, who, m, "read") == Perm::Own) extra.push_back({m.ownerField, "=", Param::Txt(who.name)});
+        return list(app, m, rq, extra);
+      }
       if (rq.method == "POST") return create(app, m, rq, who);
       return notAllowed("GET, POST, OPTIONS");
     }
     if (idPart == "summary") {
       if (rq.method != "GET") return notAllowed("GET, OPTIONS");
-      return summary(m, rq);
+      std::vector<ListQuery::Filter> extra;
+      if (accessLevel(app, who, m, "read") == Perm::Own) extra.push_back({m.ownerField, "=", Param::Txt(who.name)});
+      return summary(app, m, rq, extra);
     }
     if (idPart == "import") {
       if (rq.method != "POST") return notAllowed("POST, OPTIONS");
@@ -903,8 +991,12 @@ class Service {
       if (!parseId(pidStr, pid)) return fail(400, "invalid_id", "el id debe ser un entero positivo");
       const Model* cm = app.findRoute(childRoute);
       if (!cm) return fail(404, "not_found", "no existe el recurso '" + childRoute + "'");
-      if (!can(app, who, *cm, "read")) return forbidden(who, *cm, "read");
-      if (!db_->exists(m, pid)) return fail(404, "not_found", m.name + " " + pidStr + " no existe");
+      Perm cPerm = accessLevel(app, who, *cm, "read");
+      if (cPerm == Perm::None) return forbidden(who, *cm, "read");
+      Json parentRow;
+      if (!db_->get(m, pid, parentRow)) return fail(404, "not_found", m.name + " " + pidStr + " no existe");
+      if (accessLevel(app, who, m, "read") == Perm::Own && !isOwner(m, parentRow, who))
+        return fail(403, "forbidden", "solo puedes consultar tus propios registros de " + m.route);
       std::vector<const Field*> refs;
       for (auto& cf : cm->fields)
         if (!cf.computed && cf.type == Type::Ref && cf.refModel == m.name) refs.push_back(&cf);
@@ -923,7 +1015,9 @@ class Service {
       }
       Request rq2 = rq;
       rq2.query.erase("via");
-      return list(*cm, rq2, {{viaField->name, "=", Param::Int(pid)}});
+      std::vector<ListQuery::Filter> extra = {{viaField->name, "=", Param::Int(pid)}};
+      if (cPerm == Perm::Own) extra.push_back({cm->ownerField, "=", Param::Txt(who.name)});
+      return list(app, *cm, rq2, extra);
     }
     long long id;
     if (!parseId(idPart, id)) return fail(400, "invalid_id", "el id debe ser un entero positivo");
@@ -931,28 +1025,46 @@ class Service {
     if (rq.method == "GET") {
       Json row;
       if (!db_->get(m, id, row)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
-      return ok(200, withComputed(m, row));
+      if (accessLevel(app, who, m, "read") == Perm::Own && !isOwner(m, row, who))
+        return fail(403, "forbidden", "solo puedes ver tus propios registros de " + m.route);
+      return ok(200, withComputedRow(app, m, row));
     }
     if (rq.method == "PUT") {
       Json body;
       if (!readBody(rq, body)) return fail(400, "invalid_json", lastJsonErr());
+      Json existing;
+      if (!db_->get(m, id, existing)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
+      if (accessLevel(app, who, m, "update") == Perm::Own && !isOwner(m, existing, who))
+        return fail(403, "forbidden", "solo puedes editar tus propios registros de " + m.route);
+      if (!m.ownerField.empty() && authRequired(app) && !who.super && who.role != "admin" && body.kind == Json::Obj) {
+        if (const Json* ov = body.find(m.ownerField)) {
+          const Json* cur = existing.find(m.ownerField);
+          bool same = cur && ((ov->isNull() && cur->isNull()) || (ov->kind == Json::Str && cur->kind == Json::Str && ov->s == cur->s));
+          if (!same) return fail(403, "forbidden", "solo 'admin' puede cambiar el propietario del registro");
+        }
+      }
       Values vals;
       Json details;
       if (!validate(m, body, false, vals, details) || !checkRefs(app, vals, details)) return fail(422, "validation", "datos inválidos", details);
-      Json existing;
-      if (!db_->get(m, id, existing)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
       Json chk = Json::arr();
       std::vector<std::string> entered;
-      if (!applyFlows(m, &existing, vals, chk, 0, &entered)) return fail(422, "validation", "datos inválidos", chk);
+      CallEnv callEnv = makeCallEnv(app, m, id);
+      if (!applyFlows(m, &existing, vals, chk, 0, &entered, callEnv)) return fail(422, "validation", "datos inválidos", chk);
       for (auto& st : entered) if (!canEnter(who, m, st)) return forbiddenEnter(who, m, st);
-      if (!runChecks(m, withComputed(m, recordFromValues(m, &existing, vals)), chk)) return fail(422, "validation", "datos inválidos", chk);
+      if (!runChecks(m, withComputed(m, recordFromValues(m, &existing, vals), callEnv), chk, 0, callEnv)) return fail(422, "validation", "datos inválidos", chk);
       if (!db_->update(m, id, vals)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
       db_->logAudit(actor, role, clientIp(rq), entered.empty() ? "update" : "transition", m.route, id, entered.empty() ? "" : ("-> " + entered[0]));
       Json row;
       db_->get(m, id, row);
-      return ok(200, withComputed(m, row));
+      return ok(200, withComputedRow(app, m, row));
     }
     if (rq.method == "DELETE") {
+      if (accessLevel(app, who, m, "delete") == Perm::Own) {
+        Json existing;
+        if (!db_->get(m, id, existing)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
+        if (!isOwner(m, existing, who))
+          return fail(403, "forbidden", "solo puedes borrar tus propios registros de " + m.route);
+      }
       if (!db_->remove(app, m, id)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
       db_->logAudit(actor, role, clientIp(rq), "delete", m.route, id, "");
       Response r; r.status = 204; return r;
@@ -969,17 +1081,19 @@ class Service {
   Response create(const App& app, const Model& m, const Request& rq, const Identity& who) {
     Json body;
     if (!readBody(rq, body)) return fail(400, "invalid_json", lastJsonErr());
+    { Response err; if (!enforceCreateOwner(m, body, who, err)) return err; }
     Values vals;
     Json details;
     if (!validate(m, body, true, vals, details) || !checkRefs(app, vals, details)) return fail(422, "validation", "datos inválidos", details);
     Json chk = Json::arr();
-    if (!applyFlows(m, nullptr, vals, chk)) return fail(422, "validation", "datos inválidos", chk);
-    if (!runChecks(m, withComputed(m, recordFromValues(m, nullptr, vals)), chk)) return fail(422, "validation", "datos inválidos", chk);
+    CallEnv callEnv = makeCallEnv(app, m, 0);
+    if (!applyFlows(m, nullptr, vals, chk, 0, nullptr, callEnv)) return fail(422, "validation", "datos inválidos", chk);
+    if (!runChecks(m, withComputed(m, recordFromValues(m, nullptr, vals), callEnv), chk, 0, callEnv)) return fail(422, "validation", "datos inválidos", chk);
     long long id = db_->insert(m, vals);
     db_->logAudit(who.authed ? who.name : "anon", who.authed ? who.role : "", clientIp(rq), "create", m.route, id, "");
     Json row;
     db_->get(m, id, row);
-    Response r = ok(201, withComputed(m, row));
+    Response r = ok(201, withComputedRow(app, m, row));
     r.headers.push_back({"Location", "/api/" + m.route + "/" + std::to_string(id)});
     return r;
   }
@@ -1107,12 +1221,14 @@ class Service {
           obj.set(cols[c]->name, std::move(v));
         }
         if (bad) continue;
+        { Response oerr; if (!enforceCreateOwner(m, obj, who, oerr)) return oerr; }
         Values vals; Json rd;
         if (!validate(m, obj, true, vals, rd, rowNo)) { for (auto& d : rd.a) details.push(d); continue; }
         Json cd = Json::arr();
+        CallEnv callEnv = makeCallEnv(app, m, 0);
         if (!checkRefs(app, vals, cd, rowNo)) { for (auto& d : cd.a) details.push(d); continue; }
-        if (!applyFlows(m, nullptr, vals, cd, rowNo)) { for (auto& d : cd.a) details.push(d); continue; }
-        if (!runChecks(m, withComputed(m, recordFromValues(m, nullptr, vals)), cd, rowNo)) { for (auto& d : cd.a) details.push(d); continue; }
+        if (!applyFlows(m, nullptr, vals, cd, rowNo, nullptr, callEnv)) { for (auto& d : cd.a) details.push(d); continue; }
+        if (!runChecks(m, withComputed(m, recordFromValues(m, nullptr, vals), callEnv), cd, rowNo, callEnv)) { for (auto& d : cd.a) details.push(d); continue; }
         all.push_back(std::move(vals));
       }
       if (details.a.empty()) {
@@ -1234,9 +1350,10 @@ class Service {
   }
 
   // GET /api/<ruta>/summary?group=campo[:day|month|year]&sum=a,b&avg=c&min=d&max=e&order=-count&limit=50 + los filtros del listado.
-  Response summary(const Model& m, const Request& rq) {
+  Response summary(const App& app, const Model& m, const Request& rq, const std::vector<ListQuery::Filter>& extraFilters = {}) {
     SummaryQuery sq;
     std::vector<ComputedFilter> cfs;
+    for (auto& ef : extraFilters) sq.base.filters.push_back(ef);
     auto it = rq.query.find("search");
     if (it != rq.query.end()) sq.base.search = it->second.substr(0, 200);
     { Response e; if (!parseFilters(m, rq, sq.base, cfs, e)) return e; }
@@ -1366,7 +1483,7 @@ class Service {
 
     auto stored = db_->scanRows(m, sq.base);
     for (auto& r : stored) {
-      Json full = withComputed(m, r);
+      Json full = withComputedRow(app, m, r);
       if (!matchesComputed(full, cfs)) continue;
       tot.count++;
       for (size_t i = 0; i < sq.metrics.size(); i++) tot.acc[i].add(full.find(sq.metrics[i].second));
@@ -1416,7 +1533,7 @@ class Service {
     return ok(200, out);
   }
 
-  Response list(const Model& m, const Request& rq, const std::vector<ListQuery::Filter>& extraFilters = {}) {
+  Response list(const App& app, const Model& m, const Request& rq, const std::vector<ListQuery::Filter>& extraFilters = {}) {
     ListQuery lq;
     std::vector<ComputedFilter> cfs;
     for (auto& ef : extraFilters) lq.filters.push_back(ef);
@@ -1449,13 +1566,13 @@ class Service {
     Json page;
     if (!orderComputed && cfs.empty()) {
       page = db_->list(m, lq);
-      for (auto& kv : page.o) if (kv.first == "data") for (auto& r : kv.second.a) r = withComputed(m, r);
+      for (auto& kv : page.o) if (kv.first == "data") for (auto& r : kv.second.a) r = withComputedRow(app, m, r);
     } else {
       auto stored = db_->scanRows(m, lq);
       std::vector<Json> matched;
       matched.reserve(stored.size());
       for (auto& r : stored) {
-        Json full = withComputed(m, r);
+        Json full = withComputedRow(app, m, r);
         if (matchesComputed(full, cfs)) matched.push_back(std::move(full));
       }
       std::sort(matched.begin(), matched.end(), [&](const Json& a, const Json& b) {

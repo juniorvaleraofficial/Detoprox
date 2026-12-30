@@ -24,6 +24,7 @@ const ANNOTATIONS = {
   maxlen: { doc: "Longitud máxima en caracteres (`text`): `maxlen(80)`.", types: ["text", "string"] },
   check: { doc: 'Regla de validación: `check fin > inicio message "texto"`. Si algún campo está vacío la regla se omite.' },
   on_delete: { doc: "Acción transaccional al borrar el registro referenciado (`ref`): `on_delete restrict | cascade | set_null`.", types: ["ref"] },
+  owner: { doc: "Marca un campo `text` como propietario del registro (se asigna automáticamente al usuario de la sesión).", types: ["text", "string"] },
 };
 
 const FUNCTIONS = {
@@ -43,6 +44,8 @@ const FUNCTIONS = {
   today: { sig: "today() → texto", doc: "Fecha de hoy (UTC) como `AAAA-MM-DD`; se compara bien con campos `date`." },
   now: { sig: "now() → texto", doc: "Fecha y hora actual (UTC) ISO 8601 (`AAAA-MM-DDTHH:MM:SSZ`)." },
   days_between: { sig: "days_between(fecha1, fecha2) → número", doc: "Diferencia en días (`fecha2 - fecha1`) entre dos fechas ISO." },
+  child_count: { sig: "child_count(ModeloHijo[, campo_ref]) → número", doc: "Cantidad de registros hijos que referencian a este registro." },
+  child_sum: { sig: "child_sum(ModeloHijo, campo_num[, campo_ref]) → número", doc: "Suma un campo numérico guardado de los registros hijos." },
 };
 
 const KEYWORDS = {
@@ -50,17 +53,22 @@ const KEYWORDS = {
   db: 'Archivo SQLite: `db "tienda.db"`.',
   model: "Declara un modelo (una tabla y un recurso REST): `model Cliente { ... }`.",
   check: 'Regla de validación del modelo, en una línea nueva: `check noches <= 365 message "máximo 365"`.',
-  message: "Mensaje propio de una regla `check`.",
+  message: "Mensaje propio de una regla `check` o condición `require`.",
   flow: "Flujo de estados sobre un campo enum: solo se permiten las transiciones declaradas (`flow estado { nuevo -> pagado, cancelado }`). El estado inicial es el `default` del campo; un estado sin salida es final.",
   roles: "Declara los roles de la app: `roles recepcion, gerente`. `admin` existe siempre y puede todo. Los usuarios se crean con `dpx users add`.",
-  access: "Permisos del modelo por rol: `read`, `create`, `update`, `delete` y `enter <estado>` (quién puede pasar a ese estado de un flow). `any` = cualquier usuario con sesión. Lo no listado queda solo para admin.",
+  access: "Permisos del modelo por rol: `read`, `create`, `update`, `delete` (incluye `own`) y `enter <estado>`. `any` = cualquier usuario con sesión. Lo no listado queda solo para admin.",
   no_overlap: "Regla entre registros: `no_overlap inicio, fin per campo ignoring estado cancelada message \"…\"`. Rechaza rangos [inicio, fin) que se solapen con otro registro del mismo `per`; salida y entrada el mismo día no chocan.",
-  per: "En `no_overlap`: campos por los que se agrupa (solo se comparan registros con los mismos valores).",
-  ignoring: "En `no_overlap`: los registros cuyo campo tenga alguno de esos valores (p. ej. `cancelada`) ni cuentan como conflicto ni se ven afectados por la regla.",
+  max_count: "Regla agregada: `max_count N [per campo] [ignoring estado valor] [message \"…\"]`. Limita el máximo de registros por grupo.",
+  max_sum: "Regla agregada: `max_sum campo, N [per campo] [ignoring estado valor] [message \"…\"]`. Limita la suma de un campo numérico por grupo.",
+  owner: "Anotación para un campo `text`: guarda automáticamente el usuario propietario de la sesión.",
+  own: "En `access`: `read|update|delete own rol` permite al rol actuar solo sobre registros donde el campo `owner` coincida con su usuario.",
+  per: "En `no_overlap`, `max_count` y `max_sum`: campos por los que se agrupa.",
+  ignoring: "En `no_overlap`, `max_count` y `max_sum`: los registros cuyo campo tenga alguno de esos valores ni cuentan ni se ven afectados.",
   enter: "En `access`: quién puede pasar a un estado de un `flow`, p. ej. `enter cancelada gerente`.",
   any: "En `access`: cualquier usuario con sesión, sea cual sea su rol.",
-  on: "Acción automática dentro de un `flow`: `on pagado set pagado_en = today()` asigna un campo al entrar en ese estado.",
+  on: "Acción automática o condición dentro de un `flow`: `on pagado set pagado_en = today()` o `on pagado require total > 0`.",
   set: "En `on <estado> set campo = expresión`: el campo que se asigna.",
+  require: "En `flow`: `on [desde ->] estado require condición [message \"…\"]` exige que la condición sea verdadera para entrar en el estado.",
   and: "Y lógico (ambos lados deben ser verdadero/falso).",
   or: "O lógico.",
   not: "Negación lógica.",
@@ -165,7 +173,7 @@ function declaredRoles(text) {
   return out;
 }
 
-// Contexto dentro de un bloque `access { ... }`: acciones, roles o estados de `enter`.
+// Contexto dentro de un bloque `access { ... }`: acciones, roles (con `own` en read/update/delete) o estados de `enter`.
 function contextInAccess(text, line, prefix) {
   const cur = scan(text).find((m) => line >= m.startLine && line <= m.endLine);
   if (!cur) return null;
@@ -173,16 +181,19 @@ function contextInAccess(text, line, prefix) {
   if (!ac) return null;
   const roles = declaredRoles(text);
   if (/^\s*[A-Za-z_]*$/.test(prefix)) return { kind: "accessaction" };
-  if (/^\s*(read|create|update|delete)\s+[A-Za-z_,\s]*$/.test(prefix)) return { kind: "accessrole", roles };
+  if (/^\s*create\s+[A-Za-z_,\s]*$/.test(prefix)) return { kind: "accessrole", roles, withOwn: false };
+  if (/^\s*(read|update|delete)\s+own\s+[A-Za-z_,\s]*$/.test(prefix)) return { kind: "accessrole", roles, withOwn: false };
+  if (/^\s*(read|update|delete)\s+[A-Za-z_]*$/.test(prefix)) return { kind: "accessrole", roles, withOwn: true };
+  if (/^\s*(read|update|delete)\s+[A-Za-z_,\s]*$/.test(prefix)) return { kind: "accessrole", roles, withOwn: false };
   const states = [];
   for (const fl of cur.flows) { const f = cur.fields.find((x) => x.name === fl.field); if (f && f.enumValues) for (const v of f.enumValues) if (!states.includes(v)) states.push(v); }
   if (/^\s*enter\s+[A-Za-z_]*$/.test(prefix)) return { kind: "flowstate", states, inQuotes: false, withOn: false };
   if (/^\s*enter\s+"[^"]*$/.test(prefix)) return { kind: "flowstate", states, inQuotes: true, withOn: false };
-  if (/^\s*enter\s+("[^"]*"|[A-Za-z_]\w*)\s+[A-Za-z_,\s]*$/.test(prefix)) return { kind: "accessrole", roles };
+  if (/^\s*enter\s+("[^"]*"|[A-Za-z_]\w*)\s+[A-Za-z_,\s]*$/.test(prefix)) return { kind: "accessrole", roles, withOwn: false };
   return { kind: "none", model: cur };
 }
 
-// Contexto dentro de un bloque `flow campo { ... }`: estados, campos a asignar o expresión.
+// Contexto dentro de un bloque `flow campo { ... }`: estados, acciones set, condiciones require o expresión.
 function contextInFlow(text, line, prefix) {
   const cur = scan(text).find((m) => line >= m.startLine && line <= m.endLine);
   if (!cur) return null;
@@ -191,8 +202,12 @@ function contextInFlow(text, line, prefix) {
   const fld = cur.fields.find((f) => f.name === fl.field);
   const states = (fld && fld.enumValues) || [];
   const inQuotes = (prefix.match(/"/g) || []).length % 2 === 1;
+  const reqIdx = prefix.search(/\brequire\s/);
+  if (reqIdx >= 0 && /^\s*on\s+("[^"]*"|[A-Za-z_]\w*)(\s*->\s*("[^"]*"|[A-Za-z_]\w*))?\s+require\s/.test(prefix) && !inQuotes && !/\bmessage\b/.test(prefix.slice(reqIdx)))
+    return { kind: "expr", model: cur, limitLine: Infinity };
   if (/^\s*on\s+("[^"]*"|[A-Za-z_]\w*)\s+set\s+[A-Za-z_]\w*\s*=(?!=)/.test(prefix) && !inQuotes) return { kind: "expr", model: cur, limitLine: Infinity };
   if (inQuotes) return { kind: "flowstate", states, inQuotes: true, withOn: false };
+  if (/^\s*on\s+("[^"]*"|[A-Za-z_]\w*)\s+[A-Za-z_]*$/.test(prefix)) return { kind: "flowonkw" };
   if (/^\s*on\s+("[^"]*"|[A-Za-z_]\w*)\s+set\s+[A-Za-z_]*$/.test(prefix)) return { kind: "flowtarget", model: cur, flowField: fl.field };
   if (/->/.test(prefix) || /^\s*on\s+[A-Za-z_]*$/.test(prefix)) return { kind: "flowstate", states, inQuotes: false, withOn: false };
   if (/^\s*[A-Za-z_]*$/.test(prefix)) return { kind: "flowstate", states, inQuotes: false, withOn: true };
@@ -219,7 +234,7 @@ function contextAt(text, line, col) {
     return { kind: "none", model: cur || null };
   }
   if (/^\s*unique\s*\([\w,\s]*$/.test(prefix)) return { kind: "fieldlist", model: cur, filter: "stored" };
-  if (/^\s*no_overlap\b/.test(prefix)) {
+  if (/^\s*(no_overlap|max_count|max_sum)\b/.test(prefix)) {
     const iv = /\bignoring\s+([A-Za-z_]\w*)\s+[\w",\s]*$/.exec(prefix);
     if (iv) {
       const f = cur.fields.find((x) => x.name === iv[1]);
@@ -227,6 +242,8 @@ function contextAt(text, line, col) {
     }
     if (/\bignoring\s+[A-Za-z_]*$/.test(prefix)) return { kind: "fieldlist", model: cur, filter: "enumtext" };
     if (/\bper\s+[\w,\s]*$/.test(prefix) && !/\bignoring\b/.test(prefix)) return { kind: "fieldlist", model: cur, filter: "stored" };
+    if (/^\s*max_sum\s+[A-Za-z_]*$/.test(prefix)) return { kind: "fieldlist", model: cur, filter: "numeric" };
+    if (/^\s*max_count\s+-?\d+\s+[A-Za-z_]*$/.test(prefix) || /^\s*max_sum\s+[A-Za-z_]\w*\s*,\s*-?\d+(?:\.\d+)?\s+[A-Za-z_]*$/.test(prefix)) return { kind: "overlapkw" };
     if (/^\s*no_overlap\s+[A-Za-z_]*$/.test(prefix) || /^\s*no_overlap\s+[A-Za-z_]\w*\s*,\s*[A-Za-z_]*$/.test(prefix)) return { kind: "fieldlist", model: cur, filter: "range" };
     if (/^\s*no_overlap\s+[A-Za-z_]\w*\s*,\s*[A-Za-z_]\w*\s+[A-Za-z_]*$/.test(prefix)) return { kind: "overlapkw" };
     return { kind: "none", model: cur };
@@ -281,12 +298,21 @@ function completions(text, line, col) {
         item("set_null", "value", "on_delete", "Pone la referencia en null (no compatible con required)."),
         item("restrict", "value", "on_delete", "Impide borrar si existen registros dependientes (por defecto)."),
       ];
+    case "flowonkw":
+      return [
+        item("set", "keyword", "acción", KEYWORDS.set, "set ${1:campo} = ${2:today()}"),
+        item("require", "keyword", "condición", KEYWORDS.require, "require ${1:condición}"),
+      ];
     case "accessaction":
       return ["read", "create", "update", "delete", "enter"].map((a) => item(a, "keyword", "permiso", a === "enter" ? KEYWORDS.enter : "Quién puede " + { read: "leer (listar, ver, exportar CSV)", create: "crear (incluye importar CSV)", update: "actualizar (y hacer transiciones de un flow)", delete: "borrar" }[a] + ".", a === "enter" ? "enter ${1:estado} ${2:rol}" : a + " ${1:rol}"));
-    case "accessrole":
-      return [...ctx.roles.map((r) => item(r, "value", "rol", "")), item("any", "keyword", "cualquier usuario con sesión", KEYWORDS.any), item("admin", "value", "rol implícito", "Siempre puede todo.")];
+    case "accessrole": {
+      const out = [];
+      if (ctx.withOwn) out.push(item("own", "keyword", "solo registros propios", KEYWORDS.own));
+      out.push(...ctx.roles.map((r) => item(r, "value", "rol", "")), item("any", "keyword", "cualquier usuario con sesión", KEYWORDS.any), item("admin", "value", "rol implícito", "Siempre puede todo."));
+      return out;
+    }
     case "fieldlist": {
-      const ok = { stored: (f) => !f.computed, range: (f) => !f.computed && ["date", "datetime", "int", "integer", "decimal", "float", "number"].includes(f.type), enumtext: (f) => !f.computed && ["enum", "text", "string"].includes(f.type) }[ctx.filter];
+      const ok = { stored: (f) => !f.computed, numeric: (f) => !f.computed && NUMERIC.includes(f.type), range: (f) => !f.computed && ["date", "datetime", "int", "integer", "decimal", "float", "number"].includes(f.type), enumtext: (f) => !f.computed && ["enum", "text", "string"].includes(f.type) }[ctx.filter];
       return ctx.model.fields.filter(ok).map((f) => item(f.name, "field", f.type, ""));
     }
     case "overlapkw":
@@ -323,6 +349,8 @@ function completions(text, line, col) {
         item("access", "keyword", "permisos por rol", KEYWORDS.access, "access {\n  read any\n  create ${1:rol}\n  update ${1:rol}\n  delete ${2:admin}\n}"),
         item("unique", "keyword", "único compuesto", "Combinación de campos que no puede repetirse: `unique (a, b)`.", "unique (${1:campo1}, ${2:campo2})"),
         item("no_overlap", "keyword", "sin solapes", KEYWORDS.no_overlap, "no_overlap ${1:inicio}, ${2:fin} per ${3:campo}"),
+        item("max_count", "keyword", "máximo de registros", KEYWORDS.max_count, "max_count ${1:3} per ${2:campo}"),
+        item("max_sum", "keyword", "máxima suma", KEYWORDS.max_sum, "max_sum ${1:monto}, ${2:1000} per ${3:campo}"),
       ];
     default:
       return [];

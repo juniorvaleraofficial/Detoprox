@@ -27,6 +27,7 @@ inline std::string flowText(const Flow& fl) {
   for (auto& st : fl.order) if (!fl.from(st)) fin += (fin.empty() ? "" : ", ") + st;
   if (!fin.empty()) t += " Estados finales: " + fin + ".";
   for (auto& a : fl.actions) t += " Al entrar en '" + a.state + "': " + a.target + " = " + a.src + ".";
+  for (auto& g : fl.guards) t += (g.from.empty() ? " Condición para '" + g.state + "': " : " Condición para '" + g.from + " -> " + g.state + "': ") + g.src + ".";
   return t;
 }
 
@@ -71,6 +72,7 @@ inline Json schemaJson(const App& app, unsigned long long version) {
     Json mj = Json::obj();
     mj.set("name", Json::str(m.name));
     mj.set("route", Json::str(m.route));
+    mj.set("ownerField", m.ownerField.empty() ? Json::null() : Json::str(m.ownerField));
     Json fs = Json::arr();
     for (auto& f : m.fields) {
       Json fj = Json::obj();
@@ -78,6 +80,7 @@ inline Json schemaJson(const App& app, unsigned long long version) {
       fj.set("type", Json::str(typeName(f.type)));
       fj.set("required", Json::boolean(f.required));
       fj.set("unique", Json::boolean(f.unique));
+      if (f.owner) fj.set("owner", Json::boolean(true));
       if (f.computed) { fj.set("computed", Json::boolean(true)); fj.set("expr", Json::str(f.exprSrc)); }
       if (f.defval) { Json fs0 = fieldSchemaJson(f); fj.set("default", fs0.find("default") ? *fs0.find("default") : Json::null()); }
       if (f.type == Type::Enum) { Json vs = Json::arr(); for (auto& v : f.enumValues) vs.push(Json::str(v)); fj.set("values", std::move(vs)); }
@@ -110,7 +113,7 @@ inline Json schemaJson(const App& app, unsigned long long version) {
     }
     Json fls = Json::arr();
     for (auto& fl : m.flows) {
-      Json fj = Json::obj(), nx = Json::obj(), fin = Json::arr(), acts = Json::arr();
+      Json fj = Json::obj(), nx = Json::obj(), fin = Json::arr(), acts = Json::arr(), grds = Json::arr();
       fj.set("field", Json::str(fl.field));
       fj.set("initial", Json::str(fl.initial));
       for (auto& st : fl.order) {
@@ -124,18 +127,44 @@ inline Json schemaJson(const App& app, unsigned long long version) {
         aj.set("expr", Json::str(a.src));
         acts.push(std::move(aj));
       }
+      for (auto& g : fl.guards) {
+        Json gj = Json::obj();
+        gj.set("from", g.from.empty() ? Json::null() : Json::str(g.from));
+        gj.set("state", Json::str(g.state));
+        gj.set("expr", Json::str(g.src));
+        gj.set("message", Json::str(g.message));
+        grds.push(std::move(gj));
+      }
       fj.set("next", std::move(nx));
       fj.set("final", std::move(fin));
       fj.set("actions", std::move(acts));
+      fj.set("guards", std::move(grds));
       fls.push(std::move(fj));
     }
     mj.set("flows", std::move(fls));
     {
-      Json ac = Json::obj(), acts = Json::obj(), ent = Json::obj();
+      Json mrs = Json::arr();
+      for (auto& mr : m.maxRules) {
+        Json rj = Json::obj();
+        rj.set("kind", Json::str(mr.isSum ? "max_sum" : "max_count"));
+        rj.set("field", mr.field.empty() ? Json::null() : Json::str(mr.field));
+        rj.set("limit", Json::num(mr.isSum ? mr.maxSum : (double)mr.maxCount));
+        Json ps = Json::arr(); for (auto& p : mr.per) ps.push(Json::str(p)); rj.set("per", std::move(ps));
+        rj.set("ignoreField", mr.ignoreField.empty() ? Json::null() : Json::str(mr.ignoreField));
+        Json ivs = Json::arr(); for (auto& v : mr.ignoreValues) ivs.push(Json::str(v)); rj.set("ignoreValues", std::move(ivs));
+        rj.set("message", Json::str(mr.message));
+        mrs.push(std::move(rj));
+      }
+      mj.set("maxRules", std::move(mrs));
+    }
+    {
+      Json ac = Json::obj(), acts = Json::obj(), own = Json::obj(), ent = Json::obj();
       ac.set("declared", Json::boolean(m.access.declared));
       for (auto& kv : m.access.actions) { Json a = Json::arr(); for (auto& r : kv.second) a.push(Json::str(r.name)); acts.set(kv.first, std::move(a)); }
+      for (auto& kv : m.access.ownActions) { Json a = Json::arr(); for (auto& r : kv.second) a.push(Json::str(r.name)); own.set(kv.first, std::move(a)); }
       for (auto& kv : m.access.enter) { Json a = Json::arr(); for (auto& r : kv.second) a.push(Json::str(r.name)); ent.set(kv.first, std::move(a)); }
       ac.set("actions", std::move(acts));
+      ac.set("own", std::move(own));
       ac.set("enter", std::move(ent));
       mj.set("access", std::move(ac));
     }
@@ -227,9 +256,10 @@ inline std::string openapiJson(const App& app, const std::string& version) {
       }
       Json fsch = fieldSchemaJson(f);
       if (const Flow* fl = m.flowOf(f.name)) fsch.set("description", Json::str(flowText(*fl)));
+      if (f.owner) fsch.set("description", Json::str("Propietario del registro (se asigna automáticamente al usuario de la sesión)"));
       fp.set(f.name, fsch);
       ip.set(f.name, std::move(fsch));
-      if (f.required && !f.defval) req.push(Json::str(f.name));
+      if (f.required && !f.defval && !f.owner) req.push(Json::str(f.name));
     }
     if (!m.checks.empty()) {
       std::string d = "Reglas de validación (422 si no se cumplen): ";
@@ -398,6 +428,8 @@ inline std::string openapiJson(const App& app, const std::string& version) {
       Json a = Json::arr();
       auto it = m.access.actions.find(action);
       if (it != m.access.actions.end()) for (auto& r : it->second) a.push(Json::str(r.name));
+      auto oit = m.access.ownActions.find(action);
+      if (oit != m.access.ownActions.end()) for (auto& r : oit->second) a.push(Json::str(r.name + " (own)"));
       if (a.a.empty() || a.a[0].s != "any") a.push(Json::str("admin"));
       return a;
     };
@@ -449,13 +481,13 @@ inline std::string tsClient(const App& app, const std::string& version) {
     o << "export interface " << m.name << " {\n  id: number;\n";
     for (auto& f : m.fields) {
       if (const Flow* fl = m.flowOf(f.name)) o << "  /** " << flowText(*fl) << " */\n";
-      o << "  " << f.name << ": " << tsType(f) << (f.required && !f.computed ? "" : " | null") << ";" << (f.computed ? "  // calculado: " + f.exprSrc : "") << "\n";
+      o << "  " << f.name << ": " << tsType(f) << (f.required && !f.computed ? "" : " | null") << ";" << (f.computed ? "  // calculado: " + f.exprSrc : f.owner ? "  // propietario (owner)" : "") << "\n";
     }
     o << "}\n\nexport interface " << m.name << "Input {\n";
     for (auto& f : m.fields) {
       if (f.computed) continue;
       if (const Flow* fl = m.flowOf(f.name)) o << "  /** " << flowText(*fl) << " */\n";
-      o << "  " << f.name << (f.required && !f.defval ? "" : "?") << ": " << tsType(f) << (f.required ? "" : " | null") << ";\n";
+      o << "  " << f.name << (f.required && !f.defval && !f.owner ? "" : "?") << ": " << tsType(f) << (f.required ? "" : " | null") << ";\n";
     }
     o << "}\n\n";
     if (!m.flows.empty()) {  // transiciones permitidas, para pintar botones o validar en el cliente
@@ -498,7 +530,7 @@ export interface Me {
   name: string | null;
   role: string | null;
   super: boolean;
-  can: Record<string, { read: boolean; create: boolean; update: boolean; delete: boolean; denyEnter: string[] }>;
+  can: Record<string, { read: boolean; create: boolean; update: boolean; delete: boolean; denyEnter: string[]; ownerField?: string | null; ownOnly?: string[] }>;
 }
 
 export interface SummaryParams {

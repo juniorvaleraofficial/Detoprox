@@ -113,6 +113,9 @@ class Database {
         if (f.unique) exec("CREATE UNIQUE INDEX IF NOT EXISTS " + q("ux_" + m.route + "_" + f.name) + " ON " + t + "(" + q(f.name) + ")");
         if (log) log->push_back("columna añadida: " + m.route + "." + f.name);
       }
+      for (auto& f : m.fields)
+        if (!f.computed && f.type == Type::Ref)
+          exec("CREATE INDEX IF NOT EXISTS " + q("ix_" + m.route + "_" + f.name) + " ON " + t + "(" + q(f.name) + ")");
       for (auto& u : m.uniques) {
         std::string name = "ux_" + m.route, cols, lst;
         for (auto& fn : u.fields) { name += "_" + fn; cols += (cols.empty() ? "" : ",") + q(fn); lst += (lst.empty() ? "" : ", ") + fn; }
@@ -468,16 +471,29 @@ class Database {
     return getLocked(m, id, tmp);
   }
 
+  double childAgg(const Model& cm, const std::string& refCol, long long parentId, const std::string& sumCol = "") {
+    if (parentId <= 0) return 0.0;
+    std::lock_guard<std::mutex> g(mu_);
+    std::string sql = sumCol.empty()
+                          ? "SELECT COUNT(*) FROM " + q(cm.route) + " WHERE " + q(refCol) + " = ?"
+                          : "SELECT COALESCE(SUM(" + q(sumCol) + "), 0) FROM " + q(cm.route) + " WHERE " + q(refCol) + " = ?";
+    Stmt st(db_, sql);
+    bind(st, {Param::Int(parentId)});
+    if (st.step() == SQLITE_ROW) return sqlite3_column_double(st.s, 0);
+    return 0.0;
+  }
+
   bool update(const Model& m, long long id, const std::vector<std::pair<const Field*, Param>>& vals) {
     std::lock_guard<std::mutex> g(mu_);
     Json tmp;
     if (!getLocked(m, id, tmp)) return false;
     if (vals.empty()) return true;
-    if (!m.overlaps.empty()) {
+    if (!m.overlaps.empty() || !m.maxRules.empty()) {
       PMap vm;
       for (auto& f : m.fields) if (!f.computed) if (const Json* j = tmp.find(f.name)) vm[f.name] = paramOf(f, *j);
       for (auto& v : vals) vm[v.first->name] = v.second;
-      checkOverlaps(m, vm, id, -1);
+      if (!m.overlaps.empty()) checkOverlaps(m, vm, id, -1);
+      if (!m.maxRules.empty()) checkMaxRules(m, vm, id, -1);
     }
     std::string set;
     std::vector<Param> ps;
@@ -718,11 +734,63 @@ class Database {
     }
   }
 
+  // max_count / max_sum: reglas agregadas atómicas dentro del mismo modelo.
+  void checkMaxRules(const Model& m, const PMap& vm, long long excludeId, int index) {
+    for (auto& mr : m.maxRules) {
+      auto get = [&](const std::string& n) -> const Param* {
+        auto it = vm.find(n);
+        return (it == vm.end() || it->second.k == Param::N) ? nullptr : &it->second;
+      };
+      double curVal = 0;
+      if (mr.isSum) {
+        const Param* cv = get(mr.field);
+        if (!cv) continue;
+        curVal = numOf(*cv);
+      }
+      std::vector<const Param*> g;
+      bool skip = false;
+      for (auto& n : mr.per) { const Param* x = get(n); if (!x) { skip = true; break; } g.push_back(x); }
+      if (skip) continue;
+      if (!mr.ignoreField.empty()) {
+        const Param* iv = get(mr.ignoreField);
+        if (iv && iv->k == Param::T && std::find(mr.ignoreValues.begin(), mr.ignoreValues.end(), iv->t) != mr.ignoreValues.end()) continue;
+      }
+      std::string where;
+      std::vector<Param> ps;
+      auto addC = [&](const std::string& c) { where += where.empty() ? " WHERE " : " AND "; where += c; };
+      for (size_t i = 0; i < mr.per.size(); i++) { addC(q(mr.per[i]) + " = ?"); ps.push_back(*g[i]); }
+      if (!mr.ignoreField.empty()) {
+        std::string qs;
+        for (auto& v : mr.ignoreValues) { qs += qs.empty() ? "?" : ",?"; ps.push_back(Param::Txt(v)); }
+        addC("(" + q(mr.ignoreField) + " IS NULL OR " + q(mr.ignoreField) + " NOT IN (" + qs + "))");
+      }
+      if (excludeId > 0) { addC("id != ?"); ps.push_back(Param::Int(excludeId)); }
+      if (mr.isSum) {
+        Stmt st(db_, "SELECT COALESCE(SUM(" + q(mr.field) + "), 0) FROM " + q(m.route) + where);
+        bind(st, ps);
+        double existing = 0;
+        if (st.step() == SQLITE_ROW) existing = sqlite3_column_double(st.s, 0);
+        if (existing + curVal > mr.maxSum + 1e-9) {
+          throw RuleError(mr.message.empty() ? "la suma de '" + mr.field + "' supera el máximo permitido (" + Json::num(mr.maxSum).dump() + ")" : mr.message, mr.field, index);
+        }
+      } else {
+        Stmt st(db_, "SELECT COUNT(*) FROM " + q(m.route) + where);
+        bind(st, ps);
+        long long existing = 0;
+        if (st.step() == SQLITE_ROW) existing = sqlite3_column_int64(st.s, 0);
+        if (existing + 1 > mr.maxCount) {
+          throw RuleError(mr.message.empty() ? "se alcanzó el máximo de " + std::to_string(mr.maxCount) + " registro(s)" : mr.message, mr.per.empty() ? "" : mr.per[0], index);
+        }
+      }
+    }
+  }
+
   long long insertLocked(const Model& m, const Values& vals, int index = -1) {
-    if (!m.overlaps.empty()) {
+    if (!m.overlaps.empty() || !m.maxRules.empty()) {
       PMap vm;
       for (auto& v : vals) vm[v.first->name] = v.second;
-      checkOverlaps(m, vm, 0, index);
+      if (!m.overlaps.empty()) checkOverlaps(m, vm, 0, index);
+      if (!m.maxRules.empty()) checkMaxRules(m, vm, 0, index);
     }
     std::string cols, qs;
     std::vector<Param> ps;

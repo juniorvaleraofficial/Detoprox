@@ -11,11 +11,10 @@
 | **0.12** | Detoprox Studio (`dpx studio`), servidor LSP (`dpx lsp`), formateador (`dpx fmt`), `dpx ask` autocorrectivo, extensión VS Code `1.0.0` | ✅ |
 | **1.0.0** | Auditoría persistente (`_dpx_audit` / `dpx audit`), `--trust-proxy`, expiración de tokens (`--expires-days`), cambio de contraseña (`POST /_password`), `--private-schema`, `--cors`, SDK TypeScript + hooks React verificados, plantillas `clinica` y `facturacion` | ✅ |
 | **1.1.0** | Campos calculados en resúmenes (`/summary`), filtros (`_gte`/`_lte`), ordenación y panel web; CI en Node 24 y Windows MSYS2 UCRT64 con detección automática de DLLs | ✅ |
+| **1.2.0** | Permisos por registro (`owner` / `own`), condiciones en flujos (`on ... require`), reglas agregadas (`max_count`, `max_sum`) y funciones entre modelos (`child_count`, `child_sum`), índices automáticos en `ref` | ✅ |
 
 ## Siguientes pasos (1.x)
 
-- Permisos a nivel de registro (propiedad de filas por usuario).
-- Condiciones sobre transiciones de `flow` y reglas entre registros agregadas.
 - Exportación nativa a PDF desde plantillas de reporte e integraciones de avisos (correo / webhooks).
 - PostgreSQL / réplicas opcionales para cargas de alta concurrencia.
 - Publicación de la extensión VS Code `1.0.0` en Marketplace y Open VSX.
