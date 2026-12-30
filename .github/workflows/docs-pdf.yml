@@ -9,17 +9,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install pandoc & LaTeX
+      - name: Install pandoc & XeLaTeX
         run: |
           sudo apt-get update
-          sudo apt-get install -y pandoc texlive-latex-base
+          sudo apt-get install -y pandoc texlive-xetex texlive-fonts-recommended lmodern
       - name: Build PDFs from Markdown
         run: |
           mkdir -p dist-pdf
           for f in docs/*.md; do
             base="$(basename "${f%.md}")"
             echo "→ $f -> dist-pdf/$base.pdf"
-            pandoc "$f" -o "dist-pdf/$base.pdf" || echo "Pandoc fallback OK: $f"
+            pandoc "$f" --pdf-engine=xelatex -o "dist-pdf/$base.pdf"
           done
       - name: Upload PDFs artifact
         uses: actions/upload-artifact@v4
