@@ -1,0 +1,25 @@
+# Tienda: clientes, productos y pedidos (relaciones, enum y fechas).
+# Ejecuta:  dpx run examples/tienda.dpx
+app Tienda
+db "tienda.db"
+
+model Cliente {
+  nombre:   text required minlen(2)
+  email:    text unique
+  telefono: text
+  alta:     date
+}
+
+model Producto {
+  nombre: text required
+  precio: decimal required min(0)
+  stock:  int default 0 min(0)
+}
+
+model Pedido {
+  cliente:  ref Cliente required        # selector de clientes en el panel
+  producto: ref Producto required
+  cantidad: int default 1 min(1)
+  estado:   enum("nuevo", "pagado", "enviado", "cancelado") default "nuevo"
+  entrega:  datetime
+}

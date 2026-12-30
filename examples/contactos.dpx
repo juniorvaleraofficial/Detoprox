@@ -1,0 +1,11 @@
+# Agenda de contactos.
+app Agenda
+db "agenda.db"
+
+model Contacto {
+  nombre:   text required
+  telefono: text
+  email:    text unique
+  empresa:  text
+  favorito: bool default false
+}

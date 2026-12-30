@@ -1,0 +1,22 @@
+# Reservas de hotel: reglas de validación (check) y campos calculados.
+# Ejecuta:  dpx run examples/reservas.dpx
+app Reservas
+db "reservas.db"
+
+model Reserva {
+  huesped:      text required minlen(2)
+  inicio:       date required
+  fin:          date required check fin > inicio message "la salida debe ser posterior a la entrada"
+  noches:       int required min(1)
+  precio_noche: decimal required min(0)
+  descuento:    decimal default 0 check descuento >= 0 and descuento <= 50 message "el descuento va de 0 a 50"
+
+  # Campos calculados: no se guardan ni se envían; se calculan al responder.
+  subtotal:     decimal = noches * precio_noche
+  total:        decimal = round(subtotal * (1 - descuento / 100), 2)
+  etiqueta:     text = upper(huesped) + " (" + inicio + ")"
+  vip:          bool = total > 1000
+
+  # Regla del modelo (en una línea nueva).
+  check noches <= 365 message "máximo 365 noches por reserva"
+}

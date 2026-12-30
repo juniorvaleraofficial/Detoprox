@@ -1,0 +1,35 @@
+name: Release
+
+# Al publicar una etiqueta vX.Y.Z se compilan binarios y se adjuntan al release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Compilar y probar
+        run: make test
+      - name: Empaquetar
+        run: |
+          NAME="dpx-${GITHUB_REF_NAME}-${{ runner.os }}-$(uname -m)"
+          mkdir "$NAME" && cp build/dpx README.md LICENSE "$NAME"/ && cp -r examples "$NAME"/
+          tar czf "$NAME.tar.gz" "$NAME"
+          (shasum -a 256 "$NAME.tar.gz" || sha256sum "$NAME.tar.gz") > "$NAME.tar.gz.sha256"
+      - name: Publicar en el release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dpx-*.tar.gz
+            dpx-*.tar.gz.sha256

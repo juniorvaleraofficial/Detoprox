@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
+
+      - name: Compilar
+        run: make
+
+      - name: Pruebas (unitarias + extremo a extremo)
+        run: make test
+
+      - name: Las plantillas de `dpx new` están al día
+        run: |
+          python3 scripts/gen_templates.py
+          git diff --exit-code src/templates.hpp src/prompt.hpp
+
+      - name: Subir binario
+        uses: actions/upload-artifact@v4
+        with:
+          name: dpx-${{ runner.os }}
+          path: build/dpx
