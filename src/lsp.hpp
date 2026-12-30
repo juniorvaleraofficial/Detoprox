@@ -296,11 +296,11 @@ class LspServer {
         for (const char* t : {"int", "text", "decimal", "bool", "date", "datetime", "enum", "ref"}) add(t, 25, "tipo Detoprox");
         return items;
       }
-      for (const char* a : {"required", "unique", "default", "min", "max", "minlen", "maxlen", "check", "on_delete"}) add(a, 10, "anotación");
+      for (const char* a : {"required", "unique", "owner", "default", "min", "max", "minlen", "maxlen", "check", "on_delete"}) add(a, 10, "anotación");
       for (auto& fn : detail::fnNames()) add(fn, 3, "función");
       return items;
     }
-    for (const char* k : {"app", "db", "roles", "model", "flow", "access", "unique", "no_overlap", "check", "read", "create", "update", "delete", "enter", "per", "ignoring", "on", "set", "message", "any", "admin"})
+    for (const char* k : {"app", "db", "roles", "model", "flow", "access", "unique", "no_overlap", "max_count", "max_sum", "check", "read", "create", "update", "delete", "enter", "own", "owner", "per", "ignoring", "on", "set", "require", "message", "any", "admin"})
       add(k, 14, "palabra clave Detoprox");
     for (auto& fn : detail::fnNames()) add(fn, 3, "función");
     return items;
@@ -331,11 +331,18 @@ class LspServer {
         {"on_delete", "**on_delete restrict | cascade | set_null** — Acción transaccional al borrar el registro referenciado."},
         {"required", "**required** — Campo obligatorio."},
         {"unique", "**unique** — Valor único o restricción compuesta `unique (a, b)`."},
+        {"owner", "**owner** — Marca un campo `text` como propietario del registro (se asigna automáticamente al usuario actual)."},
+        {"own", "**read|update|delete own rol** — Limita el permiso de ese rol a sus propios registros (según el campo `owner`)."},
         {"default", "**default valor** — Valor por defecto al crear."},
         {"flow", "**flow campo { a -> b }** — Flujo de estados sobre un `enum` con `default`."},
-        {"access", "**access { read|create|update|delete|enter ... }** — Permisos por rol."},
+        {"require", "**on [desde ->] estado require cond [message \"...\"]** — Condición obligatoria para permitir una transición de `flow`."},
+        {"access", "**access { read|create|update|delete|enter ... }** — Permisos por rol (incluye `own`)."},
         {"no_overlap", "**no_overlap inicio, fin [per ...] [ignoring ...]** — Impide rangos `[inicio, fin)` solapados."},
+        {"max_count", "**max_count N [per ...] [ignoring ...] [message \"...\"]** — Limita el número de registros por grupo."},
+        {"max_sum", "**max_sum campo, N [per ...] [ignoring ...] [message \"...\"]** — Limita la suma de un campo numérico por grupo."},
         {"check", "**check expr [message \"...\"]** — Regla de validación del registro."},
+        {"child_count", "**child_count(ModeloHijo[, campo_ref]) → número** — Cuenta registros hijos que referencian a este registro."},
+        {"child_sum", "**child_sum(ModeloHijo, campo_num[, campo_ref]) → número** — Suma un campo numérico de registros hijos."},
         {"now", "**now() → texto** — Fecha y hora UTC ISO 8601."},
         {"today", "**today() → texto** — Fecha UTC `AAAA-MM-DD`."},
         {"days_between", "**days_between(fecha1, fecha2) → número** — Días entre dos fechas ISO."},

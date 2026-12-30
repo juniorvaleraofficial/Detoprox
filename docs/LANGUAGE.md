@@ -190,12 +190,19 @@ Al arrancar y en cada recarga, Detoprox crea las tablas que faltan y **añade** 
 - **Funciones de expresión (`1.0`):** `len`, `lower`, `upper`, `trim`, `contains`, `startswith`, `endswith`, `abs`, `round`, `min`, `max`, `if`, `coalesce`, `today`, `now`, `days_between`.
 - **Herramientas integradas:** `dpx fmt [--write|--check]`, `dpx lsp`, `dpx studio`, `dpx ask`, `dpx audit`.
 
+## Propiedad de registros, condiciones de flujo y reglas agregadas (`1.2.0`)
+
+- **Permisos por registro (`owner` / `own`):** marca un campo `text` con `owner` (se asigna automáticamente al usuario de la sesión y solo `admin` puede reasignarlo). En `access { ... }`, `read own <roles>`, `update own <roles>` y `delete own <roles>` limitan las operaciones a los registros cuyo campo `owner` coincida con el usuario actual (incluidos listados, `summary`, CSV y rutas anidadas).
+- **Condiciones en flujos (`require`):** dentro de `flow`, `on <estado> require <condición> [message "..."]` o `on <desde> -> <destino> require <condición> [message "..."]` bloquea la transición con `422` si la condición evalúa a falso o `null`.
+- **Reglas agregadas del mismo modelo:** `max_count N [per ...] [ignoring campo val] [message "..."]` y `max_sum campo, N [per ...] [ignoring campo val] [message "..."]` validan atómicamente límites por grupo en `POST`, `PUT` e importación CSV.
+- **Agregados entre modelos relacionados:** `child_count(ModeloHijo[, campo_ref])` y `child_sum(ModeloHijo, campo_num[, campo_ref])` están disponibles en campos calculados, reglas `check` y condiciones `require`.
+
 ## Contraseñas, resúmenes y copias
 
 - **Contraseña:** `dpx users passwd <nombre> <archivo.dpx>` (mínimo 10 caracteres) o cambio de autoservicio en el panel (`POST /_password`). Los tokens de API admiten `--expires-days N`.
-- **Resúmenes:** no se declaran en el `.dpx`: el panel (botón **Resumen**) y `GET /api/<ruta>/summary` funcionan con cualquier modelo.
+- **Resúmenes:** no se declaran en el `.dpx`: el panel (botón **Resumen**) y `GET /api/<ruta>/summary` funcionan con cualquier modelo (campos guardados y calculados).
 - **Copias de seguridad:** `dpx backup` y `dpx run --backup-every`. Ver [DEPLOY](DEPLOY.md) y [QUICKSTART](QUICKSTART.md).
 
 ## Límites actuales
 
-Las transiciones de un `flow` pueden restringirse por rol (`enter`) pero no dependen de otros registros. No hay permisos por registro (propiedad individual de filas), ni reglas `check` agregadas sobre otros registros, ni tipos `time`/`file`/`image`, ni exportación directa a PDF (el panel ofrece vista imprimible `@media print`). Ver [ROADMAP](ROADMAP.md) y [GRAMMAR](GRAMMAR.md).
+No hay tipos `time`/`file`/`image`, ni webhooks/correo integrados, ni exportación directa a PDF (el panel ofrece vista imprimible `@media print`). Ver [ROADMAP](ROADMAP.md) y [GRAMMAR](GRAMMAR.md).

@@ -125,7 +125,7 @@ ok("completado: default de un enum ofrece sus valores", () => {
   assert.deepStrictEqual(LS.completions(t2, 1, t2.split("\n")[1].length).map((x) => x.label), ["nuevo", "pagado"]);
 });
 ok("completado: línea nueva dentro del modelo sugiere 'check'; comentarios no sugieren nada", () => {
-  assert.deepStrictEqual(LS.completions("model A {\n  \n}\n", 1, 2).map((x) => x.label), ["check", "flow", "access", "unique", "no_overlap"]);
+  assert.deepStrictEqual(LS.completions("model A {\n  \n}\n", 1, 2).map((x) => x.label), ["check", "flow", "access", "unique", "no_overlap", "max_count", "max_sum"]);
   assert.deepStrictEqual(labels(13, 8), []);
 });
 ok("hover: tipos, anotaciones, funciones, palabras clave, campos y modelos", () => {
@@ -314,7 +314,7 @@ ok("snippets nuevos (check, campo con regla, calculado) y comando de vista previ
   for (const k of ["Regla del modelo (check)", "Regla en un campo", "Campo calculado", "Relación con on_delete"]) assert(sn[k], k);
   const cmds = readJson("package.json").contributes.commands.map((c) => c.command);
   assert(cmds.includes("detoprox.preview") && cmds.includes("detoprox.studio"));
-  assert.strictEqual(readJson("package.json").version, "1.1.0");
+  assert.strictEqual(readJson("package.json").version, "1.2.0");
 });
 ok("on_delete: autocompletado de modos y solo ofrecido en campos ref", () => {
   const t = "model A { x: text }\nmodel B {\n  a: ref A on_delete \n  n: int \n}\n";
@@ -329,6 +329,26 @@ ok("funciones v0.11: autocompletado, hover y gramática", () => {
   assert(LS.hoverAt("model A {\n  n: int = days_between(\"a\", \"b\")\n}\n", 1, 13).markdown.includes("days_between"));
   const fre = new RegExp(g.repository.function.match, "g");
   assert.deepStrictEqual([..."trim(a) + endswith(a,b) + coalesce(a,b) + now() + days_between(a,b)".matchAll(fre)].map((m) => m[1]), ["trim", "endswith", "coalesce", "now", "days_between"]);
+});
+ok("v1.2.0: owner, own, require, max_count, max_sum, child_count y child_sum", () => {
+  const txtAnns = LS.completions("model A {\n  u: text \n}\n", 1, 10).map((x) => x.label);
+  const intAnns = LS.completions("model A {\n  n: int \n}\n", 1, 9).map((x) => x.label);
+  assert(txtAnns.includes("owner") && !intAnns.includes("owner"));
+  const accSrc = "roles vend\nmodel A {\n  u: text owner\n  access {\n    read \n    read own \n    create \n  }\n}\n";
+  assert(LS.completions(accSrc, 4, 9).map((x) => x.label).includes("own"));
+  assert(!LS.completions(accSrc, 5, 13).map((x) => x.label).includes("own"));
+  assert(!LS.completions(accSrc, 6, 11).map((x) => x.label).includes("own"));
+  const flSrc = "model A {\n  n: int\n  e: enum(\"a\", \"b\") default \"a\"\n  flow e {\n    a -> b\n    on b \n    on b require \n  }\n}\n";
+  assert.deepStrictEqual(LS.completions(flSrc, 5, 9).map((x) => x.label), ["set", "require"]);
+  const reqComp = LS.completions(flSrc, 6, 17).map((x) => x.label);
+  assert(reqComp.includes("n") && reqComp.includes("child_count") && reqComp.includes("child_sum"));
+  const msSrc = "model A {\n  u: text\n  m: decimal\n  max_sum \n  max_count 3 \n}\n";
+  assert.deepStrictEqual(LS.completions(msSrc, 3, 10).map((x) => x.label), ["m"]);
+  assert.deepStrictEqual(LS.completions(msSrc, 4, 14).map((x) => x.label), ["per", "ignoring", "message"]);
+  const fre = new RegExp(g.repository.function.match, "g");
+  assert.deepStrictEqual([..."child_count(X) + child_sum(X, m) + min(1, 2) + max(1, 2)".matchAll(fre)].map((m) => m[1]), ["child_count", "child_sum", "min", "max"]);
+  assert(/own/.test(LS.hoverAt(accSrc, 5, 10).markdown));
+  assert(/max_count/.test(LS.hoverAt(msSrc, 4, 4).markdown));
 });
 
 (async () => {

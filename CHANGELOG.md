@@ -1,5 +1,14 @@
 # Cambios
 
+## 1.2.0 — permisos por registro, condiciones en flujos y reglas agregadas
+
+### Añadido
+- **Permisos por registro (`owner` y `own`):** anotación `owner` para campos `text` (autoasignación al usuario actual; solo `admin` puede reasignarlo) y modificador `own` en `access` (`read own`, `update own`, `delete own`), aplicado en listado, obtención, actualización, borrado, `summary`, CSV, rutas anidadas y panel web (`/_me` expone `ownerField` y `ownOnly`).
+- **Condiciones en flujos (`require`):** soporte de `on <estado> require <expr> [message "..."]` y `on <desde> -> <destino> require <expr> [message "..."]` (requiere booleano verdadero; `false` o `null` devuelven `422`).
+- **Reglas agregadas atómicas (`max_count` y `max_sum`):** límites por grupo (`per`) con exclusión opcional (`ignoring`), validados bajo el cerrojo de base de datos en `POST`, `PUT` e importación CSV.
+- **Agregados entre modelos (`child_count` y `child_sum`):** nuevas funciones para campos calculados, reglas `check` y condiciones `require`, con validación semántica multimodelo diferida y creación automática de índices `ix_<tabla>_<ref>` en columnas `ref`.
+- **Herramientas:** `dpx fmt`, `schemaJson`, OpenAPI (`x-roles` y `owner` opcional en `Input`), cliente TypeScript (`Me`), Studio, servidor LSP y extensión de VS Code `1.2.0` actualizados.
+
 ## 1.1.0 — campos calculados en resúmenes, filtros y ordenación
 
 ### Añadido

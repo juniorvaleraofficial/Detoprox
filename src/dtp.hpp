@@ -88,6 +88,7 @@ struct Field {
   std::string refModel;                // ref Modelo
   int refLine = 0, refCol = 0;         // posición para errores al resolver la referencia
   OnDelete onDelete = OnDelete::Restrict; // acción al borrar el registro referenciado
+  bool owner = false;                  // propietario del registro (text; se asigna automáticamente al usuario actual)
   bool computed = false;               // campo calculado: nombre: tipo = expresión (no se guarda)
   ExprP expr;                          // expresión del campo calculado
   std::string exprSrc;                 // texto original de la expresión
@@ -102,12 +103,18 @@ struct Check {
   int line = 0, col = 0;
 };
 
-// Flujo de estados sobre un campo enum: transiciones permitidas y acciones automáticas.
+// Flujo de estados sobre un campo enum: transiciones permitidas, acciones automáticas y condiciones.
 struct StateRef { std::string name; int line = 0, col = 0; };
 struct FlowAction {                    // on <estado> set <campo> = <expr>
   std::string state, target, src;
   ExprP expr;
   int sline = 0, scol = 0, tline = 0, tcol = 0;
+};
+struct FlowGuard {                     // on [desde ->] <estado> require <expr> [message "..."]
+  std::string from;                    // "" = al entrar desde cualquier estado
+  std::string state, src, message;
+  ExprP expr;
+  int fline = 0, fcol = 0, sline = 0, scol = 0;
 };
 struct Flow {
   std::string field;
@@ -117,6 +124,7 @@ struct Flow {
   std::map<std::string, std::vector<std::string>> next;    // estado -> destinos permitidos
   std::vector<StateRef> refs;                              // cada estado mencionado (para errores)
   std::vector<FlowAction> actions;
+  std::vector<FlowGuard> guards;
   std::string initial;                                     // = default del campo (se completa al validar)
   const std::vector<std::string>* from(const std::string& st) const {
     auto it = next.find(st);
@@ -124,12 +132,14 @@ struct Flow {
   }
 };
 
-// Permisos por rol (bloque `access`), unicidad compuesta y rangos sin solape (reglas entre registros).
+// Permisos por rol (bloque `access`), unicidad compuesta, rangos sin solape y reglas agregadas.
 struct RoleRef { std::string name; int line = 0, col = 0; };
 struct Access {
   bool declared = false;
   int line = 0, col = 0;
   std::map<std::string, std::vector<RoleRef>> actions;     // read | create | update | delete -> roles ("any" = cualquier usuario con sesión)
+  std::map<std::string, std::vector<RoleRef>> ownActions;  // read | update | delete own -> roles con acceso solo a sus propios registros
+  std::map<std::string, StateRef> ownPos;
   std::map<std::string, std::vector<RoleRef>> enter;       // estado -> roles que pueden entrar en él (transiciones)
   std::map<std::string, StateRef> enterPos;
 };
@@ -138,7 +148,7 @@ struct UniqueSet {                                         // unique (a, b, ...)
   std::vector<StateRef> refs;
   int line = 0, col = 0;
 };
-struct Overlap {                                           // no_overlap inicio, fin [per campo, ...] [message "..."]
+struct Overlap {                                           // no_overlap inicio, fin [per campo, ...] [ignoring ...] [message "..."]
   std::string start, end, message;
   std::vector<std::string> per;
   std::string ignoreField;                                 // ignoring estado cancelada: esos registros no cuentan ni se ven afectados
@@ -147,16 +157,32 @@ struct Overlap {                                           // no_overlap inicio,
   std::vector<StateRef> refs;                              // inicio, fin y los campos de `per`, en orden
   int line = 0, col = 0;
 };
+struct MaxRule {                                           // max_count N / max_sum campo, N [per ...] [ignoring ...] [message "..."]
+  bool isSum = false;
+  std::string field;
+  StateRef fieldRef;
+  long long maxCount = 0;
+  double maxSum = 0;
+  std::vector<std::string> per;
+  std::vector<StateRef> perRefs;
+  std::string ignoreField;
+  std::vector<std::string> ignoreValues;
+  std::vector<StateRef> ignoreRefs;
+  std::string message;
+  int line = 0, col = 0;
+};
 
 struct Model {
   std::string name;
   std::string route;  // p.ej. "productos"  -> /api/productos
+  std::string ownerField;
   std::vector<Field> fields;
   std::vector<Check> checks;
   std::vector<Flow> flows;
   Access access;
   std::vector<UniqueSet> uniques;
   std::vector<Overlap> overlaps;
+  std::vector<MaxRule> maxRules;
   const Flow* flowOf(const std::string& field) const {
     for (auto& f : flows) if (f.field == field) return &f;
     return nullptr;
@@ -257,6 +283,11 @@ class Parser {
       for (auto& f : m.fields)
         if (f.type == Type::Ref && !app.findModel(f.refModel))
           throw ParseError(file_, f.refLine, f.refCol, "el modelo '" + f.refModel + "' (usado en '" + m.name + "." + f.name + "') no existe." + suggest(f.refModel, names));
+    for (auto& m : app.models) {
+      validateFlows(m);
+      validateModelRules(m);
+      typecheckModel(app, m);
+    }
     std::vector<std::string> known = app.roles;
     known.push_back("admin");
     known.push_back("any");
@@ -270,6 +301,7 @@ class Parser {
         }
       };
       for (auto& kv : m.access.actions) chk(kv.second);
+      for (auto& kv : m.access.ownActions) chk(kv.second);
       for (auto& kv : m.access.enter) chk(kv.second);
     }
     return app;
@@ -417,13 +449,12 @@ class Parser {
       if (peek().k == Tk::Ident && peek().text == "access" && peek(1).k == Tk::LBrace) { Token kw = next(); parseAccess(m, kw); continue; }
       if (peek().k == Tk::Ident && peek().text == "unique" && peek(1).k == Tk::LParen) { Token kw = next(); m.uniques.push_back(parseUniqueSet(kw)); continue; }
       if (peek().k == Tk::Ident && peek().text == "no_overlap" && peek(1).k == Tk::Ident) { Token kw = next(); m.overlaps.push_back(parseOverlap(kw)); continue; }
+      if (peek().k == Tk::Ident && peek().text == "max_count" && peek(1).k != Tk::Colon) { Token kw = next(); m.maxRules.push_back(parseMaxRule(kw, false)); continue; }
+      if (peek().k == Tk::Ident && peek().text == "max_sum" && peek(1).k != Tk::Colon) { Token kw = next(); m.maxRules.push_back(parseMaxRule(kw, true)); continue; }
       m.fields.push_back(parseField(m));
     }
     expect(Tk::RBrace);
     if (m.fields.empty()) fail(nameTok, "el modelo '" + m.name + "' no tiene campos.");
-    validateFlows(m);
-    validateModelRules(m);
-    typecheckModel(m);
     return m;
   }
 
@@ -548,7 +579,8 @@ class Parser {
     if (peek().k != Tk::Ident) return false;
     const std::string& w = peek().text;
     return (w == "flow" && peek(1).k == Tk::Ident && peek(2).k == Tk::LBrace) || (w == "access" && peek(1).k == Tk::LBrace) ||
-           (w == "unique" && peek(1).k == Tk::LParen) || (w == "no_overlap" && peek(1).k == Tk::Ident);
+           (w == "unique" && peek(1).k == Tk::LParen) || (w == "no_overlap" && peek(1).k == Tk::Ident) ||
+           (w == "max_count" && peek(1).k != Tk::Colon) || (w == "max_sum" && peek(1).k != Tk::Colon);
   }
 
   std::vector<RoleRef> parseRoleList() {
@@ -565,7 +597,7 @@ class Parser {
     return out;
   }
 
-  // access { read any  create vendedor, admin  update vendedor  delete admin  enter enviado bodega }
+  // access { read any  read own vendedor  create vendedor, admin  update own vendedor  delete admin  enter enviado bodega }
   void parseAccess(Model& m, const Token& kw) {
     if (m.access.declared) fail(kw, "el modelo '" + m.name + "' ya tiene un bloque 'access'.");
     m.access.declared = true;
@@ -582,8 +614,18 @@ class Parser {
         m.access.enterPos[st.text] = {st.text, st.line, st.col};
         m.access.enter[st.text] = parseRoleList();
       } else if (std::find(acts.begin(), acts.end(), a.text) != acts.end()) {
-        if (m.access.actions.count(a.text)) fail(a, "ya definiste los roles de '" + a.text + "'.");
-        m.access.actions[a.text] = parseRoleList();
+        if (peek().k == Tk::Ident && peek().text == "own") {
+          Token ownKw = next();
+          if (a.text == "create")
+            fail(ownKw, "'own' solo aplica a read, update o delete (al crear, el campo 'owner' se asigna automáticamente al usuario actual).");
+          if (m.access.ownActions.count(a.text))
+            fail(a, "ya definiste los roles de '" + a.text + " own'.");
+          m.access.ownPos[a.text] = {a.text, a.line, a.col};
+          m.access.ownActions[a.text] = parseRoleList();
+        } else {
+          if (m.access.actions.count(a.text)) fail(a, "ya definiste los roles de '" + a.text + "'.");
+          m.access.actions[a.text] = parseRoleList();
+        }
       } else {
         fail(a, "acción desconocida '" + a.text + "'." + suggest(a.text, acts) + " Acciones: read, create, update, delete, enter.");
       }
@@ -606,7 +648,7 @@ class Parser {
     return u;
   }
 
-  // no_overlap inicio, fin [per campo, ...] [message "..."]
+  // no_overlap inicio, fin [per campo, ...] [ignoring campo v1, v2] [message "..."]
   Overlap parseOverlap(const Token& kw) {
     Overlap o;
     o.line = kw.line; o.col = kw.col;
@@ -644,7 +686,55 @@ class Parser {
     return o;
   }
 
-  // Comprobaciones de las reglas entre registros y de los permisos por estado.
+  // max_count N [per c1, c2] [ignoring campo v1, v2] [message "..."]
+  // max_sum campo, N [per c1, c2] [ignoring campo v1, v2] [message "..."]
+  MaxRule parseMaxRule(const Token& kw, bool isSum) {
+    MaxRule r;
+    r.isSum = isSum;
+    r.line = kw.line; r.col = kw.col;
+    if (isSum) {
+      Token f = expect(Tk::Ident, "el campo numérico a sumar, p.ej. max_sum monto, 5000");
+      r.field = f.text;
+      r.fieldRef = {f.text, f.line, f.col};
+      expect(Tk::Comma, "',' y el tope numérico, p.ej. max_sum monto, 5000");
+      Token n = signedNumber("el tope numérico de max_sum");
+      r.maxSum = std::strtod(n.text.c_str(), nullptr);
+      if (!(r.maxSum > 0)) fail(n, "el tope de max_sum debe ser mayor que 0.");
+    } else {
+      Token n = signedNumber("un entero ≥ 1, p.ej. max_count 3 per cliente");
+      if (n.text.find('.') != std::string::npos) fail(n, "max_count necesita un entero ≥ 1.");
+      r.maxCount = std::strtoll(n.text.c_str(), nullptr, 10);
+      if (r.maxCount < 1) fail(n, "max_count necesita un entero ≥ 1.");
+    }
+    if (peek().k == Tk::Ident && peek().text == "per" && peek(1).k == Tk::Ident) {
+      next();
+      for (;;) {
+        Token g = expect(Tk::Ident, "un campo por el que agrupar");
+        r.per.push_back(g.text);
+        r.perRefs.push_back({g.text, g.line, g.col});
+        if (peek().k == Tk::Comma) { next(); continue; }
+        break;
+      }
+    }
+    if (peek().k == Tk::Ident && peek().text == "ignoring" && peek(1).k == Tk::Ident) {
+      next();
+      Token f = next();
+      r.ignoreField = f.text;
+      r.ignoreRefs.push_back({f.text, f.line, f.col});
+      for (;;) {
+        Token v = next();
+        if (!isStateTok(v)) fail(v, "se esperaba un valor (p.ej.  ignoring estado cancelada) pero encontré '" + v.text + "'.");
+        r.ignoreValues.push_back(v.text);
+        r.ignoreRefs.push_back({v.text, v.line, v.col});
+        if (peek().k == Tk::Comma) { next(); continue; }
+        break;
+      }
+    }
+    if (peek().k == Tk::Ident && peek().text == "message" && peek(1).k == Tk::String) { next(); r.message = next().text; }
+    return r;
+  }
+
+  // Comprobaciones de las reglas entre registros y de los permisos por estado y propiedad.
   void validateModelRules(Model& m) {
     std::vector<std::string> stored;
     for (auto& f : m.fields) if (!f.computed) stored.push_back(f.name);
@@ -653,6 +743,16 @@ class Parser {
       if (!f) throw ParseError(file_, r.line, r.col, "el campo '" + r.name + "' (" + what + ") no existe en '" + m.name + "'." + suggest(r.name, stored));
       if (f->computed) throw ParseError(file_, r.line, r.col, "'" + r.name + "' es un campo calculado; " + what + " necesita campos guardados.");
       return f;
+    };
+    auto checkIgnoring = [&](const std::string& ignoreField, const std::vector<StateRef>& ignoreRefs) {
+      if (ignoreField.empty()) return;
+      const Field* f = need(ignoreRefs[0], "ignoring");
+      if (f->type != Type::Enum && f->type != Type::Text)
+        throw ParseError(file_, ignoreRefs[0].line, ignoreRefs[0].col, std::string("'ignoring' necesita un campo enum o text, pero '") + f->name + "' es " + typeName(f->type) + ".");
+      if (f->type == Type::Enum)
+        for (size_t i = 1; i < ignoreRefs.size(); i++)
+          if (std::find(f->enumValues.begin(), f->enumValues.end(), ignoreRefs[i].name) == f->enumValues.end())
+            throw ParseError(file_, ignoreRefs[i].line, ignoreRefs[i].col, "el valor '" + ignoreRefs[i].name + "' no es un valor de '" + f->name + "'." + suggest(ignoreRefs[i].name, f->enumValues));
     };
     for (auto& u : m.uniques) {
       if (u.fields.size() < 2) throw ParseError(file_, u.line, u.col, "unique(...) necesita al menos dos campos; para uno solo usa la anotación 'unique' en el campo.");
@@ -674,16 +774,37 @@ class Parser {
         need(o.refs[i], "per");
         if (o.refs[i].name == a->name || o.refs[i].name == b->name) throw ParseError(file_, o.refs[i].line, o.refs[i].col, "el campo '" + o.refs[i].name + "' ya es parte del rango; 'per' agrupa por otros campos.");
       }
+      checkIgnoring(o.ignoreField, o.ignoreRefs);
     }
-    for (auto& o : m.overlaps) {
-      if (o.ignoreField.empty()) continue;
-      const Field* f = need(o.ignoreRefs[0], "ignoring");
-      if (f->type != Type::Enum && f->type != Type::Text)
-        throw ParseError(file_, o.ignoreRefs[0].line, o.ignoreRefs[0].col, std::string("'ignoring' necesita un campo enum o text, pero '") + f->name + "' es " + typeName(f->type) + ".");
-      if (f->type == Type::Enum)
-        for (size_t i = 1; i < o.ignoreRefs.size(); i++)
-          if (std::find(f->enumValues.begin(), f->enumValues.end(), o.ignoreRefs[i].name) == f->enumValues.end())
-            throw ParseError(file_, o.ignoreRefs[i].line, o.ignoreRefs[i].col, "el valor '" + o.ignoreRefs[i].name + "' no es un valor de '" + f->name + "'." + suggest(o.ignoreRefs[i].name, f->enumValues));
+    for (auto& mr : m.maxRules) {
+      if (mr.isSum) {
+        const Field* sf = need(mr.fieldRef, "max_sum");
+        if (sf->type != Type::Int && sf->type != Type::Decimal)
+          throw ParseError(file_, mr.fieldRef.line, mr.fieldRef.col, "max_sum necesita un campo numérico (int o decimal), pero '" + sf->name + "' es " + typeName(sf->type) + ".");
+      }
+      std::set<std::string> seen;
+      for (auto& pr : mr.perRefs) {
+        need(pr, "per");
+        if (!seen.insert(pr.name).second) throw ParseError(file_, pr.line, pr.col, "el campo '" + pr.name + "' está repetido en 'per'.");
+        if (mr.isSum && pr.name == mr.field) throw ParseError(file_, pr.line, pr.col, "el campo '" + pr.name + "' ya es el campo sumado; 'per' agrupa por otros campos.");
+      }
+      checkIgnoring(mr.ignoreField, mr.ignoreRefs);
+    }
+    for (auto& kv : m.access.ownActions) {
+      const StateRef& pos = m.access.ownPos.at(kv.first);
+      if (m.ownerField.empty())
+        throw ParseError(file_, pos.line, pos.col, "'" + kv.first + " own' necesita que el modelo '" + m.name + "' declare un campo 'text owner' (p. ej. creado_por: text owner).");
+      auto fullIt = m.access.actions.find(kv.first);
+      for (auto& r : kv.second) {
+        if (r.name == "admin")
+          throw ParseError(file_, r.line, r.col, "'admin' siempre tiene acceso total; no lo pongas en '" + kv.first + " own'.");
+        if (fullIt != m.access.actions.end()) {
+          for (auto& fr : fullIt->second) {
+            if (fr.name == "any" || fr.name == r.name)
+              throw ParseError(file_, r.line, r.col, "el rol '" + r.name + "' ya tiene acceso total en '" + kv.first + "'; no lo repitas en '" + kv.first + " own'.");
+          }
+        }
+      }
     }
     for (auto& kv : m.access.enter) {
       bool ok = false;
@@ -698,7 +819,7 @@ class Parser {
     }
   }
 
-  // flow campo { a -> b, c   on b set otro = expr }
+  // flow campo { a -> b, c   on b set otro = expr   on [a ->] b require cond [message "..."] }
   Flow parseFlow(const Token& kw) {
     Flow fl;
     fl.line = kw.line; fl.col = kw.col;
@@ -728,6 +849,51 @@ class Parser {
         fl.actions.push_back(ac);
         continue;
       }
+      if (isKw("on") && isStateTok(peek(1)) && peek(2).k == Tk::Ident && peek(2).text == "require") {
+        next();
+        Token st = next();
+        next();  // require
+        size_t a = p_;
+        FlowGuard fg;
+        fg.state = st.text;
+        fg.sline = st.line; fg.scol = st.col;
+        fg.expr = parseExpr();
+        fg.src = slice(a, p_ - 1);
+        if (isKw("message")) {
+          Token m = next();
+          if (peek().k != Tk::String) fail(peek().k == Tk::End ? m : peek(), "después de 'message' va un texto entre comillas.");
+          fg.message = next().text;
+        }
+        fl.refs.push_back({st.text, st.line, st.col});
+        fl.guards.push_back(fg);
+        continue;
+      }
+      if (isKw("on") && isStateTok(peek(1)) && peek(2).k == Tk::Op && peek(2).text == "->") {
+        next();
+        Token fromSt = next();
+        next();  // ->
+        Token toSt = next();
+        if (!isStateTok(toSt)) fail(toSt, "se esperaba un estado destino pero encontré '" + toSt.text + "'.");
+        if (!isKw("require"))
+          fail(peek(), "después de 'on " + fromSt.text + " -> " + toSt.text + "' va 'require' y una condición.");
+        next();  // require
+        size_t a = p_;
+        FlowGuard fg;
+        fg.from = fromSt.text; fg.state = toSt.text;
+        fg.fline = fromSt.line; fg.fcol = fromSt.col;
+        fg.sline = toSt.line; fg.scol = toSt.col;
+        fg.expr = parseExpr();
+        fg.src = slice(a, p_ - 1);
+        if (isKw("message")) {
+          Token m = next();
+          if (peek().k != Tk::String) fail(peek().k == Tk::End ? m : peek(), "después de 'message' va un texto entre comillas.");
+          fg.message = next().text;
+        }
+        fl.refs.push_back({fromSt.text, fromSt.line, fromSt.col});
+        fl.refs.push_back({toSt.text, toSt.line, toSt.col});
+        fl.guards.push_back(fg);
+        continue;
+      }
       Token from = next();
       if (!isStateTok(from)) fail(from, "se esperaba un estado (por ejemplo: nuevo -> pagado) pero encontré '" + from.text + "'.");
       if (!(peek().k == Tk::Op && peek().text == "->")) fail(peek(), "después del estado '" + from.text + "' va '->' y los estados a los que puede pasar.");
@@ -752,7 +918,7 @@ class Parser {
     return fl;
   }
 
-  // Comprobaciones semánticas de los flujos (el campo, los estados y los destinos de las acciones).
+  // Comprobaciones semánticas de los flujos (el campo, los estados, acciones y condiciones).
   void validateFlows(Model& m) {
     std::vector<std::string> enumFields;
     for (auto& f : m.fields) if (f.type == Type::Enum && !f.computed) enumFields.push_back(f.name);
@@ -779,6 +945,12 @@ class Parser {
         if (t->computed) throw ParseError(file_, a.tline, a.tcol, "'" + a.target + "' es un campo calculado; no se le puede asignar.");
         if (a.target == fl.field) throw ParseError(file_, a.tline, a.tcol, "una acción no puede cambiar el propio campo de estado '" + fl.field + "'.");
       }
+      for (auto& g : fl.guards) {
+        if (g.from.empty()) continue;
+        auto it = fl.next.find(g.from);
+        if (it == fl.next.end() || std::find(it->second.begin(), it->second.end(), g.state) == it->second.end())
+          throw ParseError(file_, g.sline, g.scol, "la transición '" + g.from + " -> " + g.state + "' no existe en el flujo '" + fl.field + "'.");
+      }
     }
   }
 
@@ -790,10 +962,55 @@ class Parser {
     }
   }
 
-  // Comprueba tipos de todas las expresiones del modelo y de los campos calculados.
-  void typecheckModel(const Model& m) {
-    std::vector<std::string> names;
+  // Comprueba tipos de todas las expresiones del modelo, campos calculados, acciones, condiciones y agregados multimodelo.
+  void typecheckModel(const App& app, const Model& m) {
+    std::vector<std::string> names, modelNames;
     for (auto& f : m.fields) names.push_back(f.name);
+    for (auto& am : app.models) modelNames.push_back(am.name);
+    auto checkAgg = [&](const Expr& e, EType& out) -> bool {
+      if (e.name != "child_count" && e.name != "child_sum") return false;
+      bool isSum = e.name == "child_sum";
+      size_t lo = isSum ? 2 : 1, hi = isSum ? 3 : 2;
+      if (e.args.size() < lo || e.args.size() > hi)
+        throw ExprError(e.line, e.col, "'" + e.name + "' espera " + std::to_string(lo) + " o " + std::to_string(hi) + " argumento(s) y recibió " + std::to_string(e.args.size()) + ".");
+      for (auto& arg : e.args)
+        if (arg->kind != Expr::Ident)
+          throw ExprError(arg->line, arg->col, "'" + e.name + "' espera nombres de modelo y campo (no una expresión).");
+      const std::string& childName = e.args[0]->name;
+      const Model* cm = app.findModel(childName);
+      if (!cm)
+        throw ExprError(e.args[0]->line, e.args[0]->col, "el modelo '" + childName + "' (en " + e.name + ") no existe." + suggest(childName, modelNames));
+      if (isSum) {
+        const std::string& numField = e.args[1]->name;
+        const Field* nf = cm->find(numField);
+        std::vector<std::string> cnums;
+        for (auto& cf : cm->fields) if (!cf.computed && (cf.type == Type::Int || cf.type == Type::Decimal)) cnums.push_back(cf.name);
+        if (!nf) throw ExprError(e.args[1]->line, e.args[1]->col, "el campo '" + numField + "' no existe en '" + cm->name + "'." + suggest(numField, cnums));
+        if (nf->computed) throw ExprError(e.args[1]->line, e.args[1]->col, "'" + numField + "' es un campo calculado; " + e.name + " necesita un campo guardado.");
+        if (nf->type != Type::Int && nf->type != Type::Decimal)
+          throw ExprError(e.args[1]->line, e.args[1]->col, e.name + " necesita un campo numérico (int o decimal), pero '" + numField + "' es " + typeName(nf->type) + ".");
+      }
+      std::vector<const Field*> refs;
+      for (auto& cf : cm->fields)
+        if (!cf.computed && cf.type == Type::Ref && cf.refModel == m.name) refs.push_back(&cf);
+      size_t refIdx = isSum ? 2 : 1;
+      if (e.args.size() > refIdx) {
+        const std::string& rfName = e.args[refIdx]->name;
+        bool ok = false;
+        std::vector<std::string> rnames;
+        for (auto* rf : refs) { rnames.push_back(rf->name); if (rf->name == rfName) ok = true; }
+        if (!ok)
+          throw ExprError(e.args[refIdx]->line, e.args[refIdx]->col, "'" + rfName + "' no es un campo 'ref " + m.name + "' guardado de '" + cm->name + "'." + suggest(rfName, rnames));
+      } else if (refs.empty()) {
+        throw ExprError(e.args[0]->line, e.args[0]->col, "'" + cm->name + "' no tiene ningún campo 'ref " + m.name + "'.");
+      } else if (refs.size() > 1) {
+        std::string opts;
+        for (auto* rf : refs) opts += (opts.empty() ? "" : ", ") + rf->name;
+        throw ExprError(e.line, e.col, "'" + cm->name + "' tiene varias referencias a '" + m.name + "'; indica cuál como último argumento (" + opts + ").");
+      }
+      out = EType::Num;
+      return true;
+    };
     auto run = [&](const Expr& e, size_t limit) {  // limit: solo se ven los campos con índice < limit
       TypeEnv env;
       env.lookup = [&](const std::string& n, EType& t) {
@@ -806,6 +1023,7 @@ class Parser {
         return "el campo '" + n + "' no existe en el modelo '" + m.name + "'." + suggest(n, names);
       };
       env.hintFn = [&](const std::string& n) { return suggest(n, detail::fnNames()); };
+      env.checkSpecial = checkAgg;
       try { return typeCheck(e, env); }
       catch (const ExprError& x) { throw ParseError(file_, x.line, x.col, x.what()); }
     };
@@ -816,13 +1034,19 @@ class Parser {
       if (t != etypeOf(f.type) && t != EType::Null)
         throw ParseError(file_, f.expr->line, f.expr->col, std::string("la expresión de '") + f.name + "' da " + etypeName(t) + " pero el campo es " + typeName(f.type) + ".");
     }
-    for (auto& fl : m.flows)
+    for (auto& fl : m.flows) {
       for (auto& a : fl.actions) {
         EType t = run(*a.expr, m.fields.size());
         const Field* tf = m.find(a.target);
         if (tf && t != etypeOf(tf->type) && t != EType::Null)
           throw ParseError(file_, a.expr->line, a.expr->col, std::string("la acción 'on ") + a.state + " set " + a.target + "' da " + etypeName(t) + " pero el campo es " + typeName(tf->type) + ".");
       }
+      for (auto& g : fl.guards) {
+        EType t = run(*g.expr, m.fields.size());
+        if (t != EType::Bool && t != EType::Null)
+          throw ParseError(file_, g.expr->line, g.expr->col, std::string("una condición 'require' debe dar verdadero/falso (aquí da ") + etypeName(t) + ").");
+      }
+    }
     for (auto& c : m.checks) {
       EType t = run(*c.expr, m.fields.size());
       if (t != EType::Bool && t != EType::Null)
@@ -900,14 +1124,20 @@ class Parser {
         fail(peek(), "un campo calculado no admite anotaciones (aquí hay '" + peek().text + "').");
       return f;
     }
-    static const std::vector<std::string> anns = {"required", "unique", "default", "min", "max", "minlen", "maxlen", "check", "on_delete"};
+    static const std::vector<std::string> anns = {"required", "unique", "default", "min", "max", "minlen", "maxlen", "check", "on_delete", "owner"};
     // Un `check` escrito en una línea nueva es una regla del modelo, no del campo anterior.
     while (peek().k == Tk::Ident && peek(1).k != Tk::Colon && !(peek().text == "check" && peek().line != t_[p_ - 1].line) &&
-           !modelItemStart()) {  // `flow x {`, `access {`, `unique (` y `no_overlap` empiezan un elemento del modelo
+           !modelItemStart()) {  // `flow x {`, `access {`, `unique (`, `no_overlap`, `max_count` y `max_sum` empiezan un elemento del modelo
       Token a = next();
       const std::string& n = a.text;
       if (n == "required") f.required = true;
       else if (n == "unique") f.unique = true;
+      else if (n == "owner") {
+        if (f.type != Type::Text) fail(a, "'owner' solo aplica a campos 'text'.");
+        if (!m.ownerField.empty()) fail(a, "el modelo '" + m.name + "' ya tiene un campo 'owner' ('" + m.ownerField + "').");
+        f.owner = true;
+        m.ownerField = f.name;
+      }
       else if (n == "default") f.defval = parseDefault(f);
       else if (n == "check") m.checks.push_back(parseCheck(a, f.name));
       else if (n == "on_delete") {
@@ -925,13 +1155,15 @@ class Parser {
         (n == "minlen" ? f.minlen : f.maxlen) = (long)numArg(n);
       } else {
         fail(a, "anotación desconocida '" + n + "'." + suggest(n, anns) +
-                    " Anotaciones: required, unique, default, min, max, minlen, maxlen, check, on_delete.");
+                    " Anotaciones: required, unique, default, min, max, minlen, maxlen, check, on_delete, owner.");
       }
     }
     if (f.min && f.max && *f.min > *f.max) fail(nameTok, "en '" + f.name + "', min es mayor que max.");
     if (f.minlen && f.maxlen && *f.minlen > *f.maxlen) fail(nameTok, "en '" + f.name + "', minlen es mayor que maxlen.");
     if (f.onDelete == OnDelete::SetNull && f.required)
       fail(nameTok, "en '" + f.name + "', 'on_delete set_null' no puede combinarse con 'required'.");
+    if (f.owner && f.defval)
+      fail(nameTok, "en '" + f.name + "', 'owner' no puede combinarse con 'default'.");
     return f;
   }
 

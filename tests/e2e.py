@@ -1079,7 +1079,165 @@ console.log("TS_OK");
     c, _, h_ui = req("GET", "/")
     check("cabeceras de seguridad X-Frame-Options y Referrer-Policy presentes", c == 200 and h_ui["X-Frame-Options"] == "SAMEORIGIN" and h_ui["Referrer-Policy"] == "same-origin")
     check("panel incluye botones Auditoría y Contraseña", "Auditoría" in req("GET", "/")[1] and "Contraseña" in req("GET", "/")[1])
-    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir, v10dir): shutil.rmtree(d_, ignore_errors=True)
+
+    # =================== v1.2.0: owner/own, require, child_*, max_*, auto-índices ===================
+    print("-- v1.2.0: owner/own, require, child_count/sum, max_count/sum e índices")
+    v12bdir = tempfile.mkdtemp()
+    v12bdpx = os.path.join(v12bdir, "crm.dpx")
+    v12bdb = os.path.join(v12bdir, "t.db")
+    open(v12bdpx, "w", encoding="utf-8").write('''app CrmV12
+db "t.db"
+roles vend, gerente
+model Cuenta {
+  nombre: text required
+  owner_u: text owner
+  estado: enum("abierta", "cerrada", "archivada") default "abierta"
+  motivo: text
+  n_lineas: int = child_count(Linea)
+  total_lineas: decimal = child_sum(Linea, importe)
+  flow estado {
+    abierta -> cerrada, archivada
+    cerrada -> archivada
+    on cerrada require total_lineas > 0 message "Agrega al menos una linea con importe"
+    on cerrada -> archivada require motivo != null and motivo != "" message "Motivo requerido para archivar"
+  }
+  access {
+    read gerente
+    read own vend
+    create vend, gerente
+    update own vend
+    update gerente
+    delete own vend
+  }
+}
+model Linea {
+  cuenta: ref Cuenta required on_delete cascade
+  desc: text required
+  importe: decimal required min(1)
+  estado: enum("activo", "cancelado") default "activo"
+  owner_u: text required owner
+  max_count 2 per cuenta ignoring estado cancelado message "Máximo 2 lineas activas por cuenta"
+  max_sum importe, 100 per cuenta ignoring estado cancelado message "Máximo 100 por cuenta"
+  access {
+    read gerente
+    read own vend
+    create vend, gerente
+    update own vend
+    update gerente
+    delete own vend
+  }
+}
+''')
+    check("v1.2.0 check OK", cli("check", v12bdpx).returncode == 0)
+    # Usuarios ana (vend), luis (vend), ger (gerente), root (admin)
+    for uname, urole, upw in (("ana", "vend", "clave_ana_1234"), ("luis", "vend", "clave_luis_1234"), ("ger", "gerente", "clave_gere_1234"), ("root", "admin", "clave_root_1234")):
+        ru = cli("users", "add", uname, v12bdpx, "--role", urole, "--db", v12bdb)
+        rp = cli("users", "passwd", uname, v12bdpx, "--db", v12bdb, input=upw + "\n")
+        check(f"v1.2.0 usuario {uname} creado", ru.returncode == 0 and rp.returncode == 0, ru.stdout + ru.stderr + rp.stdout + rp.stderr)
+    proc12, BASE, PORT = start(v12bdpx)
+    def login_tok(u, pw):
+        cc, jj, _ = req("POST", "/_login", {"user": u, "password": pw})
+        assert cc == 200, (u, cc, jj)
+        return {"Authorization": "Bearer " + jj["token"]}
+    HANA = login_tok("ana", "clave_ana_1234")
+    HLUIS = login_tok("luis", "clave_luis_1234")
+    HGER = login_tok("ger", "clave_gere_1234")
+    HROOT = login_tok("root", "clave_root_1234")
+    # Auto-índice en columna ref
+    import sqlite3
+    con12 = sqlite3.connect(v12bdb)
+    idxs = {r[1] for r in con12.execute("PRAGMA index_list('lineas')").fetchall()}
+    con12.close()
+    check("v1.2.0 auto-índice ix_lineas_cuenta creado en SQLite", "ix_lineas_cuenta" in idxs, str(idxs))
+    # /_me expone ownerField y ownOnly
+    c, me_ana, _ = req("GET", "/_me", headers=HANA)
+    cm_ana = me_ana["can"]["cuentas"]
+    check("v1.2.0 /_me expone ownerField y ownOnly", c == 200 and cm_ana["ownerField"] == "owner_u" and set(cm_ana["ownOnly"]) == {"read", "update", "delete"}, str(cm_ana))
+    c, me_ger, _ = req("GET", "/_me", headers=HGER)
+    cm_ger = me_ger["can"]["cuentas"]
+    check("v1.2.0 /_me gerente no tiene ownOnly", c == 200 and cm_ger.get("ownOnly", []) == [], str(cm_ger))
+    # Auto-asignación y anti-spoofing de owner
+    c, ca, _ = req("POST", "/api/cuentas", {"nombre": "Cuenta Ana"}, headers=HANA)
+    check("v1.2.0 POST auto-asigna owner a usuario actual", c == 201 and ca["owner_u"] == "ana" and ca["n_lineas"] == 0 and ca["total_lineas"] == 0, str(ca))
+    c, spo, _ = req("POST", "/api/cuentas", {"nombre": "Falsa", "owner_u": "luis"}, headers=HANA)
+    check("v1.2.0 POST no-admin con owner ajeno → 403", c == 403, str((c, spo)))
+    c, cluis, _ = req("POST", "/api/cuentas", {"nombre": "Cuenta Luis"}, headers=HLUIS)
+    check("v1.2.0 POST de luis auto-asigna owner_u=luis", c == 201 and cluis["owner_u"] == "luis", str(cluis))
+    # admin sí puede asignar y reasignar owner
+    c, cadmin, _ = req("POST", "/api/cuentas", {"nombre": "De Ana por Admin", "owner_u": "ana"}, headers=HROOT)
+    check("v1.2.0 admin puede asignar owner en POST", c == 201 and cadmin["owner_u"] == "ana", str(cadmin))
+    c, cadmin2, _ = req("PUT", f"/api/cuentas/{cadmin['id']}", {"owner_u": "luis"}, headers=HROOT)
+    check("v1.2.0 admin puede reasignar owner en PUT", c == 200 and cadmin2["owner_u"] == "luis", str(cadmin2))
+    # Lectura/edición/borrado propio vs ajeno
+    c, la, _ = req("GET", "/api/cuentas", headers=HANA)
+    check("v1.2.0 list con read own solo devuelve registros propios", c == 200 and la["total"] == 1 and la["data"][0]["id"] == ca["id"], str(la))
+    c, lg, _ = req("GET", "/api/cuentas", headers=HGER)
+    check("v1.2.0 list gerente ve todas las cuentas", c == 200 and lg["total"] == 3, str(lg))
+    c, sum_a, _ = req("GET", "/api/cuentas/summary", headers=HANA)
+    check("v1.2.0 summary respeta read own", c == 200 and sum_a["total"]["count"] == 1, str(sum_a))
+    c, csv_a, _ = req("GET", "/api/cuentas?format=csv", headers=HANA)
+    check("v1.2.0 export CSV respeta read own", c == 200 and "Cuenta Ana" in csv_a and "Cuenta Luis" not in csv_a, csv_a)
+    c, _, _ = req("GET", f"/api/cuentas/{cluis['id']}", headers=HANA)
+    check("v1.2.0 GET de registro ajeno → 403", c == 403)
+    c, _, _ = req("PUT", f"/api/cuentas/{cluis['id']}", {"nombre": "X"}, headers=HANA)
+    check("v1.2.0 PUT de registro ajeno → 403", c == 403)
+    c, _, _ = req("PUT", f"/api/cuentas/{ca['id']}", {"owner_u": "luis"}, headers=HANA)
+    check("v1.2.0 PUT no-admin cambiando owner → 403", c == 403)
+    c, _, _ = req("DELETE", f"/api/cuentas/{cluis['id']}", headers=HANA)
+    check("v1.2.0 DELETE de registro ajeno → 403", c == 403)
+    # Import CSV con owner
+    c, imp_ok, _ = req("POST", "/api/cuentas/import", raw=b"nombre\nImp Ana\n", headers={**HANA, "Content-Type": "text/csv"})
+    check("v1.2.0 import CSV auto-asigna owner (inserted=1)", c == 201 and imp_ok["inserted"] == 1, str((c, imp_ok)))
+    c, imp_q, _ = req("GET", "/api/cuentas?search=Imp", headers=HANA)
+    check("v1.2.0 registro importado tiene owner_u=ana", c == 200 and imp_q["total"] == 1 and imp_q["data"][0]["owner_u"] == "ana", str(imp_q))
+    if imp_q["data"]:
+        c, _, _ = req("DELETE", f"/api/cuentas/{imp_q['data'][0]['id']}", headers=HANA)
+        check("v1.2.0 borrar cuenta importada propia → 204", c == 204)
+    c, imp_bad, _ = req("POST", "/api/cuentas/import", raw=b"nombre,owner_u\nImp Mal,luis\n", headers={**HANA, "Content-Type": "text/csv"})
+    check("v1.2.0 import CSV con owner ajeno → 403", c == 403, str((c, imp_bad)))
+    # Ruta anidada con own en padre y en hijo
+    c, _, _ = req("GET", f"/api/cuentas/{cluis['id']}/lineas", headers=HANA)
+    check("v1.2.0 ruta anidada sobre padre ajeno → 403", c == 403)
+    c, l1, _ = req("POST", "/api/lineas", {"cuenta": ca["id"], "desc": "Linea 1", "importe": 40}, headers=HANA)
+    check("v1.2.0 crear linea 1 (owner required auto-asignado)", c == 201 and l1["owner_u"] == "ana", str(l1))
+    # Linea creada por gerente dentro de cuenta de ana (owner distinto) -> ana no debe verla en ruta anidada
+    c, l_ger, _ = req("POST", "/api/lineas", {"cuenta": ca["id"], "desc": "Linea Ger", "importe": 10}, headers=HGER)
+    check("v1.2.0 gerente crea linea en cuenta de ana", c == 201 and l_ger["owner_u"] == "ger", str(l_ger))
+    c, nest_a, _ = req("GET", f"/api/cuentas/{ca['id']}/lineas", headers=HANA)
+    check("v1.2.0 ruta anidada filtra hijos propios", c == 200 and nest_a["total"] == 1 and nest_a["data"][0]["id"] == l1["id"], str(nest_a))
+    # max_count (2 activas por cuenta) y max_sum (100 por cuenta)
+    c, mc_err, _ = req("POST", "/api/lineas", {"cuenta": ca["id"], "desc": "Linea 3", "importe": 10}, headers=HANA)
+    check("v1.2.0 max_count bloquea 3ra linea activa con 422", c == 422 and "Máximo 2 lineas activas" in mc_err["error"]["details"][0]["message"], str((c, mc_err)))
+    # Cancelar linea de gerente libera cupo (ignoring estado cancelado)
+    c, _, _ = req("PUT", f"/api/lineas/{l_ger['id']}", {"estado": "cancelado"}, headers=HGER)
+    check("v1.2.0 cancelar linea libera cupo", c == 200)
+    c, ms_err, _ = req("POST", "/api/lineas", {"cuenta": ca["id"], "desc": "Linea Cara", "importe": 70}, headers=HANA)
+    check("v1.2.0 max_sum bloquea superar 100 con 422", c == 422 and "Máximo 100" in ms_err["error"]["details"][0]["message"], str((c, ms_err)))
+    # Import CSV respeta max_count de forma atómica (rollback si una fila rompe)
+    c, imp_mc, _ = req("POST", "/api/lineas/import", raw=f"cuenta,desc,importe\n{ca['id']},Ok1,10\n{ca['id']},Sobrepasa,10\n".encode(), headers={**HANA, "Content-Type": "text/csv"})
+    check("v1.2.0 import CSV respeta max_count atómicamente (422)", c == 422 and "Máximo 2" in imp_mc["error"]["details"][0]["message"], str((c, imp_mc)))
+    c, lineas_after, _ = req("GET", f"/api/cuentas/{ca['id']}/lineas", headers=HGER)
+    check("v1.2.0 import CSV fallido no dejó filas parciales", c == 200 and lineas_after["total"] == 2, str(lineas_after))
+    # child_count / child_sum + flow require guards
+    c, ca_upd, _ = req("GET", f"/api/cuentas/{ca['id']}", headers=HANA)
+    check("v1.2.0 child_count y child_sum actualizados en Cuenta", c == 200 and ca_upd["n_lineas"] == 2 and ca_upd["total_lineas"] == 50, str(ca_upd))
+    c, guard_err, _ = req("PUT", f"/api/cuentas/{cluis['id']}", {"estado": "cerrada"}, headers=HLUIS)
+    check("v1.2.0 on cerrada require bloquea sin lineas con 422", c == 422 and "Agrega al menos una linea" in guard_err["error"]["details"][0]["message"], str((c, guard_err)))
+    c, ca_cerr, _ = req("PUT", f"/api/cuentas/{ca['id']}", {"estado": "cerrada"}, headers=HANA)
+    check("v1.2.0 on cerrada require permite cerrar cuando total_lineas > 0", c == 200 and ca_cerr["estado"] == "cerrada", str(ca_cerr))
+    c, ga2, _ = req("PUT", f"/api/cuentas/{ca['id']}", {"estado": "archivada"}, headers=HANA)
+    check("v1.2.0 on cerrada -> archivada require bloquea sin motivo con 422", c == 422 and "Motivo requerido" in ga2["error"]["details"][0]["message"], str((c, ga2)))
+    c, ca_arch, _ = req("PUT", f"/api/cuentas/{ca['id']}", {"estado": "archivada", "motivo": "Fin de año"}, headers=HANA)
+    check("v1.2.0 on cerrada -> archivada permite con motivo", c == 200 and ca_arch["estado"] == "archivada", str(ca_arch))
+    # OpenAPI y client.ts
+    c, oapi, _ = req("GET", "/openapi.json")
+    in_props = oapi["components"]["schemas"]["LineaInput"]
+    check("v1.2.0 OpenAPI marca owner required como opcional y (own) en x-roles", c == 200 and "owner_u" not in in_props.get("required", []) and any("(own)" in r for r in oapi["paths"]["/api/cuentas"]["get"].get("x-roles", [])), str((in_props, oapi["paths"]["/api/cuentas"]["get"])))
+    c, tsc, _ = req("GET", "/client.ts")
+    check("v1.2.0 client.ts expone ownerField/ownOnly en Me y owner opcional en Input", c == 200 and "ownerField?: string | null" in tsc and "ownOnly?: string[]" in tsc and "owner_u?: string | null;" in tsc and "owner_u?: string;" in tsc)
+    # Limpieza v1.2.0
+    proc12.terminate(); proc12.wait(3)
+    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir, v12bdir, v10dir): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (hdir, d2, d3): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (rdir, adir, fdir): shutil.rmtree(d_, ignore_errors=True)
     shutil.rmtree(tdir, ignore_errors=True)

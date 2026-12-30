@@ -63,7 +63,7 @@ model Linea {
 - `campo: tipo = expresión` es un **campo calculado**: no se guarda, se calcula al leer y no se envía en `POST`/`PUT`; sí se puede **filtrar**, **ordenar** y usar en **Resumen** (`summary`). Solo puede usar campos declarados antes.
 - `check` (en un campo o en una línea del modelo) valida **solo el registro que se guarda**. Si algún campo usado está vacío, la regla no se aplica (salvo que preguntes `x == null`).
 - Operadores: `+ - * / %`, `== != < <= > >=`, `and or not`.
-- Funciones: `len`, `lower`, `upper`, `trim`, `contains`, `startswith`, `endswith`, `abs`, `round`, `min`, `max`, `if`, `coalesce`, `today`, `now`, `days_between`. **No inventes otras funciones.**
+- Funciones: `len`, `lower`, `upper`, `trim`, `contains`, `startswith`, `endswith`, `abs`, `round`, `min`, `max`, `if`, `coalesce`, `today`, `now`, `days_between`, `child_count`, `child_sum`. **No inventes otras funciones.**
 
 ## Flujos de estado
 
@@ -77,11 +77,12 @@ model Pedido {
     nuevo  -> pagado, cancelado
     pagado -> enviado, cancelado
     on pagado set pagado_en = now()
+    on pagado require total > 0 message "el total debe ser mayor que cero"
   }
 }
 ```
 
-El campo del `flow` debe ser un `enum` **con `default`** (es el estado inicial). Solo se permiten las transiciones escritas; un estado sin salida es final. Los estados con espacios van entre comillas (`"en proceso" -> hecho`). `on estado set campo = expresión` asigna un campo al entrar en un estado.
+El campo del `flow` debe ser un `enum` **con `default`** (es el estado inicial). Solo se permiten las transiciones escritas; un estado sin salida es final. Los estados con espacios van entre comillas (`"en proceso" -> hecho`). `on estado set campo = expresión` asigna un campo al entrar en un estado. `on [desde ->] estado require condición message "texto"` exige una condición booleana verdadera para permitir la transición.
 
 ## Usuarios y permisos
 
@@ -89,38 +90,45 @@ El campo del `flow` debe ser un `enum` **con `default`** (es el estado inicial).
 roles recepcion, gerente
 
 model Reserva {
-  huesped: text required
-  estado:  enum("activa", "cancelada") default "activa"
+  huesped:    text required
+  creado_por: text owner
+  estado:     enum("activa", "cancelada") default "activa"
   flow estado { activa -> cancelada }
   access {
-    read   any
-    create recepcion, gerente
-    update recepcion, gerente
-    delete gerente
-    enter  cancelada gerente
+    read       gerente
+    read   own recepcion
+    create     recepcion, gerente
+    update own recepcion
+    update     gerente
+    delete     gerente
+    enter      cancelada gerente
   }
 }
 ```
 
-`admin` existe siempre y puede todo. `any` = cualquier usuario con sesión. Lo no listado en `access` es solo para admin; con `roles` declarados, un modelo sin `access` también es solo para admin. `enter estado roles` restringe quién puede pasar a ese estado. Declara en `roles` todos los roles que uses. **No hay permisos por registro** («solo ver los míos»).
+`admin` existe siempre y puede todo. `any` = cualquier usuario con sesión. Lo no listado en `access` es solo para admin; con `roles` declarados, un modelo sin `access` también es solo para admin. `enter estado roles` restringe quién puede pasar a ese estado. Declara en `roles` todos los roles que uses. **Para permisos por registro** marca un campo `text owner` (se rellena solo con el usuario actual) y usa `read own`, `update own` o `delete own` en `access`.
 
-## Reglas entre registros
+## Reglas entre registros y agregados
 
 ```dpx
 model Cita {
   sala:    text required
+  cliente: text required
+  monto:   decimal default 0
   inicio:  datetime required
   fin:     datetime required check fin > inicio message "debe terminar después de empezar"
   estado:  enum("agendada", "cancelada") default "agendada"
 
   no_overlap inicio, fin per sala ignoring estado cancelada message "la sala ya está ocupada"
+  max_count 3 per cliente ignoring estado cancelada message "máximo 3 citas activas por cliente"
+  max_sum monto, 1000 per cliente ignoring estado cancelada message "tope de monto superado"
   unique (sala, inicio)
 }
 ```
 
-`no_overlap inicio, fin per campo` impide que dos registros con el mismo valor en `per` tengan rangos [inicio, fin) que se pisen (salida y entrada el mismo instante no chocan); `ignoring campo valor` excluye los cancelados. `unique (a, b)` impide repetir la combinación. **Son las únicas reglas que miran otros registros.**
+`no_overlap inicio, fin per campo` impide que dos registros con el mismo valor en `per` tengan rangos [inicio, fin) que se pisen (salida y entrada el mismo instante no chocan); `ignoring campo valor` excluye los cancelados. `unique (a, b)` impide repetir la combinación. `max_count N [per ...] [ignoring ...]` y `max_sum campo, N [per ...] [ignoring ...]` limitan atómicamente el conteo o la suma por grupo. Para modelos padre/hijo existen `child_count(ModeloHijo[, campo_ref])` y `child_sum(ModeloHijo, campo_num[, campo_ref])` en calculados, `check` y `require`.
 
-## Ejemplo completo: facturación con relaciones en cascada
+## Ejemplo completo: facturación con relaciones en cascada y agregados
 
 ```dpx
 app Tienda
@@ -133,15 +141,18 @@ model Cliente {
 }
 
 model Factura {
-  cliente:  ref Cliente required on_delete restrict
-  emitida:  date required
-  vence:    date required check vence >= emitida message "el vencimiento debe ser igual o posterior a la emisión"
-  plazo:    int = days_between(emitida, vence)
-  estado:   enum("borrador", "emitida", "pagada", "anulada") default "borrador"
+  cliente:     ref Cliente required on_delete restrict
+  emitida:     date required
+  vence:       date required check vence >= emitida message "el vencimiento debe ser igual o posterior a la emisión"
+  plazo:       int = days_between(emitida, vence)
+  lineas_n:    int = child_count(Linea)
+  total_calc:  decimal = round(child_sum(Linea, precio), 2)
+  estado:      enum("borrador", "emitida", "pagada", "anulada") default "borrador"
 
   flow estado {
     borrador -> emitida, anulada
     emitida  -> pagada, anulada
+    on borrador -> emitida require child_count(Linea) >= 1 message "añade al menos una línea antes de emitir"
   }
 }
 
@@ -156,17 +167,19 @@ model Linea {
 
 ## Lo que NO existe (no lo prometas)
 
-Envío automático de correos o WhatsApp, pasarelas de pago, exportación directa a PDF (sí existe vista imprimible del navegador con **Imprimir**), importar Excel `.xlsx` (solo CSV), permisos por registro, sumas o conteos de **otros** registros dentro de una regla `check` (p. ej. «máximo 3 reservas por huésped»), tipos `time`, `file` o `image`, doble factor (2FA).
+Envío automático de correos o WhatsApp, pasarelas de pago, exportación directa a PDF (sí existe vista imprimible del navegador con **Imprimir**), importar Excel `.xlsx` (solo CSV), tipos `time`, `file` o `image`, doble factor (2FA).
 
-Sí existe, sin escribir nada extra en el `.dpx`: totales y agrupación (**Resumen**), filtros por campo, listados anidados (`/api/clientes/1/facturas`), borrado transaccional (`on_delete restrict|cascade|set_null`), auditoría persistente (`GET /api/_audit` y `dpx audit`), copias de seguridad (`dpx backup`), Detoprox Studio (`dpx studio`), servidor LSP (`dpx lsp`) y formateador (`dpx fmt`).
+Sí existe, sin escribir nada extra en el `.dpx`: totales y agrupación (**Resumen**, también sobre campos calculados), filtros y ordenación (incluidos calculados), listados anidados (`/api/clientes/1/facturas`), permisos por registro (`owner`/`own`), condiciones en transiciones (`require`), reglas agregadas (`max_count`, `max_sum`, `child_count`, `child_sum`), borrado transaccional (`on_delete restrict|cascade|set_null`), auditoría persistente (`GET /api/_audit` y `dpx audit`), copias de seguridad (`dpx backup`), Detoprox Studio (`dpx studio`), servidor LSP (`dpx lsp`) y formateador (`dpx fmt`).
 
 ## Errores frecuentes
 
 - Un campo `ref` con `default`. No se permite.
+- Un campo `owner` que no sea `text`, más de un `owner` por modelo o `owner` con `default`.
+- Usar `read own` / `update own` / `delete own` sin un campo `text owner`, o usar `create own`.
 - Combinar `required` con `on_delete set_null`. No se permite.
 - Un `flow` sobre un `enum` sin `default`, o con estados que no están en el `enum`.
 - Un rol usado en `access` que no está en `roles`.
 - Nombres con tildes (`teléfono`, `cantidad_días`) o con espacios.
 - Declarar `id`.
-- Usar `check` para comparar con otros registros: no puede.
+- Usar `max_sum` o `child_sum` sobre un campo calculado o no numérico: deben ser campos numéricos guardados.
 - Tipos que no existen (`string`, `float`, `date_time`, `money`): usa `text`, `decimal`, `datetime`.

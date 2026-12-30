@@ -166,9 +166,10 @@ function reloadPreview(){$('#prev').src=S.prevUrl+(S.prevUrl.includes('?')?'&':'
 function renderDesign(){const box=$('#designCards');if(!S.schema){box.replaceChildren('Sin esquema');return}
  const cards=S.schema.models.map(m=>el('div',{class:'card'},
   el('h3',{},m.name,el('span',{class:'badge'},'/api/'+m.route),el('span',{style:'flex:1'}),el('button',{class:'btn',onclick:()=>openAddField(m.name)},'+ Campo')),
-  el('div',{},...m.fields.map(f=>el('div',{class:'fld'},el('code',{},f.name),el('span',{class:'badge'+(f.type==='ref'?' ref':'')},f.type==='ref'?'ref '+f.ref+(f.onDelete!=='restrict'?' ('+f.onDelete+')':''):f.type),f.required?el('span',{class:'badge ok'},'req'):null,f.computed?el('span',{class:'mu',style:'font-size:12px'},'= '+f.expr):null))),
-  m.flows&&m.flows.length?el('div',{class:'mu',style:'font-size:12px'},'Flujo: '+m.flows.map(fl=>fl.field+' ('+fl.initial+' → …)').join(', ')):null,
-  m.access&&m.access.declared?el('div',{class:'mu',style:'font-size:12px'},'Permisos: '+Object.entries(m.access.actions||{}).map(([k,v])=>k+': '+v.join(',')).join(' · ')):null));
+  el('div',{},...m.fields.map(f=>el('div',{class:'fld'},el('code',{},f.name),el('span',{class:'badge'+(f.type==='ref'?' ref':'')},f.type==='ref'?'ref '+f.ref+(f.onDelete!=='restrict'?' ('+f.onDelete+')':''):f.type),f.required?el('span',{class:'badge ok'},'req'):null,f.owner?el('span',{class:'badge ref'},'owner'):null,f.computed?el('span',{class:'mu',style:'font-size:12px'},'= '+f.expr):null))),
+  m.flows&&m.flows.length?el('div',{class:'mu',style:'font-size:12px'},'Flujo: '+m.flows.map(fl=>fl.field+' ('+fl.initial+' → …'+(fl.guards&&fl.guards.length?', '+fl.guards.length+' cond.':'')+')').join(', ')):null,
+  m.maxRules&&m.maxRules.length?el('div',{class:'mu',style:'font-size:12px'},'Límites: '+m.maxRules.map(r=>r.kind+(r.field?' '+r.field:'')+' ≤ '+r.limit+(r.per&&r.per.length?' / '+r.per.join(','):'')).join(' · ')):null,
+  m.access&&m.access.declared?el('div',{class:'mu',style:'font-size:12px'},'Permisos: '+[...Object.entries(m.access.actions||{}).map(([k,v])=>k+': '+v.join(',')),...Object.entries(m.access.own||{}).map(([k,v])=>k+' own: '+v.join(','))].join(' · ')):null));
  box.replaceChildren(...cards)}
 function openAddModel(){const d=$('#dlg'),f=$('#dfrm'),nm=el('input',{placeholder:'Ej. Producto',required:true}),fn=el('input',{value:'nombre',required:true}),ft=el('select',{},...['text','int','decimal','bool','date','datetime'].map(t=>el('option',{value:t},t)));
  f.replaceChildren(el('h2',{},'Nuevo modelo'),el('label',{},'Nombre (PascalCase, ASCII)',nm),el('label',{},'Primer campo',fn),el('label',{},'Tipo',ft),

@@ -121,7 +121,7 @@
     },
     "annotation": {
       "name": "storage.modifier.detoprox",
-      "match": "\\b(required|unique|default|minlen|maxlen|min|max|on_delete|cascade|set_null|restrict)\\b"
+      "match": "\\b(required|unique|owner|default|minlen|maxlen|min|max|on_delete|cascade|set_null|restrict)\\b"
     },
     "string": {
       "name": "string.quoted.double.detoprox",
@@ -164,7 +164,7 @@
     },
     "function": {
       "name": "support.function.detoprox",
-      "match": "\\b(len|lower|upper|trim|contains|startswith|endswith|abs|round|if|coalesce|today|now|days_between)\\b(?=\\s*\\()"
+      "match": "\\b(len|lower|upper|trim|contains|startswith|endswith|abs|round|min|max|if|coalesce|today|now|days_between|child_count|child_sum)\\b(?=\\s*\\()"
     },
     "flow": {
       "patterns": [
@@ -174,6 +174,37 @@
         },
         {
           "match": "^\\s*(on)\\s+(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)\\s+(set)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.flow.detoprox"
+            },
+            "2": {
+              "name": "constant.other.state.detoprox"
+            },
+            "3": {
+              "name": "keyword.control.flow.detoprox"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(on)\\s+(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)\\s*->\\s*(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)\\s+(require)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.flow.detoprox"
+            },
+            "2": {
+              "name": "constant.other.state.detoprox"
+            },
+            "3": {
+              "name": "constant.other.state.detoprox"
+            },
+            "4": {
+              "name": "keyword.control.flow.detoprox"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(on)\\s+(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)\\s+(require)\\b",
           "captures": {
             "1": {
               "name": "keyword.control.flow.detoprox"
@@ -205,6 +236,10 @@
             {
               "match": "\\b(read|create|update|delete|enter)\\b",
               "name": "keyword.control.access.detoprox"
+            },
+            {
+              "match": "\\b(own)\\b",
+              "name": "storage.modifier.detoprox"
             },
             {
               "match": "\\b(any|admin)\\b",
@@ -247,6 +282,27 @@
             {
               "match": "\\b(per|ignoring|message)\\b",
               "name": "keyword.control.rule.detoprox"
+            },
+            {
+              "include": "#string"
+            }
+          ]
+        },
+        {
+          "begin": "^\\s*(max_count|max_sum)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.rule.detoprox"
+            }
+          },
+          "end": "$",
+          "patterns": [
+            {
+              "match": "\\b(per|ignoring|message)\\b",
+              "name": "keyword.control.rule.detoprox"
+            },
+            {
+              "include": "#number"
             },
             {
               "include": "#string"
