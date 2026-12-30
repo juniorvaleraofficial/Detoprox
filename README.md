@@ -22,10 +22,10 @@ make test     # pruebas unitarias, E2E, Node 22 SDK TS y extensión de VS Code
 sudo make install
 ```
 
-### Compilar (Windows nativo con MSYS2 MinGW64)
+### Compilar (Windows nativo con MSYS2 UCRT64)
 
 ```bash
-pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-sqlite3
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sqlite3
 g++ -std=c++17 -O2 -Wall -Wextra -pthread src/main.cpp -o build/dpx.exe -lsqlite3 -lws2_32 -lbcrypt -static-libgcc -static-libstdc++
 ```
 

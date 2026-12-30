@@ -12,7 +12,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Dependencias (Linux)
         if: runner.os == 'Linux'
@@ -32,7 +32,7 @@ jobs:
           git diff --exit-code src/templates.hpp src/prompt.hpp
 
       - name: Subir binario
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dpx-${{ runner.os }}
           path: build/dpx
@@ -43,24 +43,24 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-python
-            mingw-w64-x86_64-curl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-curl
 
       - name: Compilar (Windows nativo)
         run: |
           mkdir -p build
           g++ -std=c++17 -O2 -Wall -Wextra -pthread src/main.cpp -o build/dpx.exe -lsqlite3 -lws2_32 -lbcrypt -static-libgcc -static-libstdc++
           g++ -std=c++17 -O2 -Wall -Wextra tests/test_core.cpp -o build/test_core.exe
-          cp /mingw64/bin/libsqlite3-0.dll /mingw64/bin/libwinpthread-1.dll build/ 2>/dev/null || true
+          cp /ucrt64/bin/libsqlite3-0.dll /ucrt64/bin/libwinpthread-1.dll build/ 2>/dev/null || true
 
       - name: Pruebas (Windows nativo)
         env:
@@ -71,7 +71,7 @@ jobs:
           python3 tests/e2e.py build/dpx.exe
 
       - name: Subir binario Windows
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dpx-Windows
           path: |

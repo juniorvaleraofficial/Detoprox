@@ -1,5 +1,12 @@
 # Cambios
 
+## Sin publicar (1.1.0)
+
+### Cambiado
+- **CI/Release:** acciones actualizadas a versiones con Node 24 (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/setup-node@v7`, `softprops/action-gh-release@v3`), eliminando los avisos de Node 20 obsoleto.
+- **Windows:** la compilación pasa de MSYS2 MINGW64 (en desuso) a **UCRT64**; el binario usa el runtime universal de C de Windows 10/11.
+- **Documentación:** `docs/VISION_VS_ESTADO.md` actualizado al estado 1.0 con la nueva ruta (1.1 → 2.0); `docs/ESTADO.md` indica que el `.vsix` se publica en cada Release.
+
 ## 1.0.0 — listo para producción
 
 Tema: seguridad operacional, auditoría persistente, SDK TypeScript completo y plantillas empresariales reales.
