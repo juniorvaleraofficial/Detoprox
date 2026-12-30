@@ -60,7 +60,7 @@ model Linea {
 }
 ```
 
-- `campo: tipo = expresión` es un **campo calculado**: no se guarda, se calcula al leer; no se envía, ni se filtra, ni se ordena. Solo puede usar campos declarados antes.
+- `campo: tipo = expresión` es un **campo calculado**: no se guarda, se calcula al leer y no se envía en `POST`/`PUT`; sí se puede **filtrar**, **ordenar** y usar en **Resumen** (`summary`). Solo puede usar campos declarados antes.
 - `check` (en un campo o en una línea del modelo) valida **solo el registro que se guarda**. Si algún campo usado está vacío, la regla no se aplica (salvo que preguntes `x == null`).
 - Operadores: `+ - * / %`, `== != < <= > >=`, `and or not`.
 - Funciones: `len`, `lower`, `upper`, `trim`, `contains`, `startswith`, `endswith`, `abs`, `round`, `min`, `max`, `if`, `coalesce`, `today`, `now`, `days_between`. **No inventes otras funciones.**

@@ -10,6 +10,7 @@
 | **0.11** | Windows nativo (`platform.hpp`), `on_delete` transaccional, rutas anidadas, `now`/`days_between`/`coalesce`/`trim`/`endswith`, filtros/impresión en panel, Docker/Caddy/Nginx/systemd y CI de 3 SO | ✅ |
 | **0.12** | Detoprox Studio (`dpx studio`), servidor LSP (`dpx lsp`), formateador (`dpx fmt`), `dpx ask` autocorrectivo, extensión VS Code `1.0.0` | ✅ |
 | **1.0.0** | Auditoría persistente (`_dpx_audit` / `dpx audit`), `--trust-proxy`, expiración de tokens (`--expires-days`), cambio de contraseña (`POST /_password`), `--private-schema`, `--cors`, SDK TypeScript + hooks React verificados, plantillas `clinica` y `facturacion` | ✅ |
+| **1.1.0** | Campos calculados en resúmenes (`/summary`), filtros (`_gte`/`_lte`), ordenación y panel web; CI en Node 24 y Windows MSYS2 UCRT64 con detección automática de DLLs | ✅ |
 
 ## Siguientes pasos (1.x)
 

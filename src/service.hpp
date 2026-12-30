@@ -17,9 +17,8 @@
 #include "rand.hpp"
 #include "sha256.hpp"
 #include "studio.hpp"
+#include "version.hpp"
 #include "web.hpp"
-
-#define DPX_VERSION "1.0.0"
 
 // Coste de PBKDF2 para las contraseñas (≈0,1 s por comprobación): frena los ataques de fuerza bruta si se filtra la base de datos.
 static const unsigned DPX_PASS_ITERATIONS = 120000;
@@ -1162,14 +1161,11 @@ class Service {
     return false;
   }
 
+  struct ComputedFilter { const Field* field; std::string op; Param val; };
+
   // Filtros por campo (igualdad y rangos), comunes al listado y a los resúmenes. false = `err` trae el 400.
-  bool parseFilters(const Model& m, const Request& rq, ListQuery& lq, Response& err) {
+  bool parseFilters(const Model& m, const Request& rq, ListQuery& lq, std::vector<ComputedFilter>& cfs, Response& err) {
     for (auto& f : m.fields) {
-      if (f.computed) {
-        for (const char* suf : {"", "_gte", "_lte"})
-          if (rq.query.count(f.name + suf)) { err = fail(400, "invalid_param", "no se puede filtrar por el campo calculado '" + f.name + "' (no está en la base de datos)"); return false; }
-        continue;
-      }
       struct V { std::string suffix, op; };
       std::vector<V> variants = {{"", "="}};
       if (f.type == Type::Int || f.type == Type::Decimal || f.type == Type::Date || f.type == Type::DateTime) {
@@ -1181,30 +1177,83 @@ class Service {
         if (q == rq.query.end()) continue;
         Param p; std::string e;
         if (!toParam(f, q->second, p, e)) { err = fail(400, "invalid_param", "el filtro '" + f.name + v.suffix + "' " + e); return false; }
-        lq.filters.push_back({f.name, v.op, p});
+        if (f.computed) cfs.push_back({&f, v.op, p});
+        else lq.filters.push_back({f.name, v.op, p});
       }
     }
     return true;
   }
 
+  static bool matchesComputed(const Json& fullRow, const std::vector<ComputedFilter>& cfs) {
+    for (auto& cf : cfs) {
+      const Json* jv = fullRow.find(cf.field->name);
+      if (!jv || jv->isNull()) return false;
+      switch (cf.field->type) {
+        case Type::Int:
+        case Type::Decimal: {
+          if (jv->kind != Json::Num) return false;
+          double lhs = jv->n;
+          double rhs = cf.val.k == Param::I ? (double)cf.val.i : cf.val.d;
+          if (cf.op == "=" && std::fabs(lhs - rhs) > 1e-9) return false;
+          if (cf.op == ">=" && lhs < rhs - 1e-12) return false;
+          if (cf.op == "<=" && lhs > rhs + 1e-12) return false;
+          break;
+        }
+        case Type::Bool:
+          if (jv->kind != Json::Bool || jv->b != (cf.val.i != 0)) return false;
+          break;
+        default:
+          if (jv->kind != Json::Str || jv->s != cf.val.t) return false;
+          break;
+      }
+    }
+    return true;
+  }
+
+  static int jsonValCmp(const Json* a, const Json* b) {
+    auto rank = [](const Json* v) {
+      if (!v || v->isNull()) return 0;
+      if (v->kind == Json::Num) return 1;
+      if (v->kind == Json::Bool) return 2;
+      return 3;
+    };
+    int ra = rank(a), rb = rank(b);
+    if (ra != rb) return ra < rb ? -1 : 1;
+    if (ra == 0) return 0;
+    if (ra == 1) return a->n < b->n ? -1 : a->n > b->n ? 1 : 0;
+    if (ra == 2) return (int)a->b < (int)b->b ? -1 : (int)a->b > (int)b->b ? 1 : 0;
+    return a->s < b->s ? -1 : a->s > b->s ? 1 : 0;
+  }
+
+  static bool lessRow(const Json& a, const Json& b, const std::string& col, bool desc) {
+    int c = jsonValCmp(a.find(col), b.find(col));
+    if (c != 0) return desc ? (c > 0) : (c < 0);
+    const Json* ida = a.find("id");
+    const Json* idb = b.find("id");
+    return (ida ? ida->n : 0) < (idb ? idb->n : 0);
+  }
+
   // GET /api/<ruta>/summary?group=campo[:day|month|year]&sum=a,b&avg=c&min=d&max=e&order=-count&limit=50 + los filtros del listado.
   Response summary(const Model& m, const Request& rq) {
     SummaryQuery sq;
+    std::vector<ComputedFilter> cfs;
     auto it = rq.query.find("search");
     if (it != rq.query.end()) sq.base.search = it->second.substr(0, 200);
-    { Response e; if (!parseFilters(m, rq, sq.base, e)) return e; }
+    { Response e; if (!parseFilters(m, rq, sq.base, cfs, e)) return e; }
+    bool needComputed = !cfs.empty();
+    const Field* gf = nullptr;
     it = rq.query.find("group");
     if (it != rq.query.end() && !it->second.empty()) {
       std::string g = it->second, by;
       size_t c = g.find(':');
       if (c != std::string::npos) { by = g.substr(c + 1); g = g.substr(0, c); }
-      const Field* f = m.find(g);
-      if (!f) return fail(400, "invalid_param", "no se puede agrupar por '" + g + "': ese campo no existe");
-      if (f->computed) return fail(400, "invalid_param", "no se puede agrupar por el campo calculado '" + g + "' (no está en la base de datos)");
+      gf = m.find(g);
+      if (!gf) return fail(400, "invalid_param", "no se puede agrupar por '" + g + "': ese campo no existe");
       if (!by.empty()) {
-        if (f->type != Type::Date && f->type != Type::DateTime) return fail(400, "invalid_param", "solo se puede agrupar por día, mes o año un campo date o datetime ('" + g + "' es " + typeName(f->type) + ")");
+        if (gf->type != Type::Date && gf->type != Type::DateTime) return fail(400, "invalid_param", "solo se puede agrupar por día, mes o año un campo date o datetime ('" + g + "' es " + typeName(gf->type) + ")");
         if (by != "day" && by != "month" && by != "year") return fail(400, "invalid_param", "la agrupación debe ser day, month o year");
       }
+      if (gf->computed) needComputed = true;
       sq.groupField = g;
       sq.groupBy = by;
     }
@@ -1221,12 +1270,12 @@ class Service {
         if (n.empty()) continue;
         const Field* f = m.find(n);
         if (!f) return fail(400, "invalid_param", std::string(fn) + ": el campo '" + n + "' no existe");
-        if (f->computed) return fail(400, "invalid_param", std::string(fn) + ": '" + n + "' es un campo calculado (no está en la base de datos)");
         bool numeric = f->type == Type::Int || f->type == Type::Decimal;
         bool ordered = numeric || f->type == Type::Date || f->type == Type::DateTime;
         bool minmax = std::string(fn) == "min" || std::string(fn) == "max";
         if (!(minmax ? ordered : numeric))
           return fail(400, "invalid_param", std::string(fn) + " necesita un campo " + (minmax ? "numérico o de fecha" : "numérico (int o decimal)") + ", pero '" + n + "' es " + typeName(f->type));
+        if (f->computed) needComputed = true;
         sq.metrics.push_back({fn, n});
         if (sq.metrics.size() > 10) return fail(400, "invalid_param", "como máximo 10 métricas por resumen");
       }
@@ -1245,11 +1294,131 @@ class Service {
       if (!parseInt(it->second, sq.limit) || sq.limit < 1) return fail(400, "invalid_param", "limit debe ser un entero ≥ 1");
       if (sq.limit > 1000) sq.limit = 1000;
     }
-    return ok(200, db_->summary(m, sq));
+    if (!needComputed) return ok(200, db_->summary(m, sq));
+
+    struct GroupKey {
+      int rank = 0;  // 0=null, 1=num, 2=bool, 3=str
+      double n = 0;
+      bool b = false;
+      std::string s;
+      bool operator<(const GroupKey& o) const {
+        if (rank != o.rank) return rank < o.rank;
+        if (rank == 1) return n < o.n;
+        if (rank == 2) return (int)b < (int)o.b;
+        if (rank == 3) return s < o.s;
+        return false;
+      }
+    };
+    auto toGroupKey = [&](const Json* v) -> GroupKey {
+      if (!v || v->isNull()) return {0, 0, false, ""};
+      if (!sq.groupBy.empty() && v->kind == Json::Str) {
+        size_t len = sq.groupBy == "day" ? 10 : sq.groupBy == "month" ? 7 : 4;
+        return {3, 0, false, v->s.substr(0, len)};
+      }
+      if (v->kind == Json::Num) return {1, v->n, false, ""};
+      if (v->kind == Json::Bool) return {2, 0, v->b, ""};
+      return {3, 0, false, v->s};
+    };
+    auto groupKeyToJson = [](const GroupKey& k) -> Json {
+      if (k.rank == 0) return Json::null();
+      if (k.rank == 1) return Json::num(k.n);
+      if (k.rank == 2) return Json::boolean(k.b);
+      return Json::str(k.s);
+    };
+    struct MetricAcc {
+      long long cnt = 0;
+      double sum = 0, minN = 0, maxN = 0;
+      std::string minS, maxS;
+      bool isStr = false;
+      void add(const Json* v) {
+        if (!v || v->isNull()) return;
+        if (v->kind == Json::Num) {
+          if (cnt == 0) { minN = maxN = v->n; }
+          else { if (v->n < minN) minN = v->n; if (v->n > maxN) maxN = v->n; }
+          sum += v->n;
+          cnt++;
+        } else if (v->kind == Json::Str) {
+          isStr = true;
+          if (cnt == 0) { minS = maxS = v->s; }
+          else { if (v->s < minS) minS = v->s; if (v->s > maxS) maxS = v->s; }
+          cnt++;
+        }
+      }
+      Json value(const std::string& fn) const {
+        if (cnt == 0) return Json::null();
+        if (fn == "sum") return Json::num(sum);
+        if (fn == "avg") return Json::num(sum / (double)cnt);
+        if (fn == "min") return isStr ? Json::str(minS) : Json::num(minN);
+        return isStr ? Json::str(maxS) : Json::num(maxN);
+      }
+    };
+    struct Bucket {
+      long long count = 0;
+      std::vector<MetricAcc> acc;
+    };
+
+    std::vector<std::string> metricKeys;
+    for (auto& mt : sq.metrics) metricKeys.push_back(mt.first + "_" + mt.second);
+
+    std::map<GroupKey, Bucket> groups;
+    Bucket tot;
+    tot.acc.resize(sq.metrics.size());
+
+    auto stored = db_->scanRows(m, sq.base);
+    for (auto& r : stored) {
+      Json full = withComputed(m, r);
+      if (!matchesComputed(full, cfs)) continue;
+      tot.count++;
+      for (size_t i = 0; i < sq.metrics.size(); i++) tot.acc[i].add(full.find(sq.metrics[i].second));
+      if (gf) {
+        GroupKey gk = toGroupKey(full.find(gf->name));
+        auto& bk = groups[gk];
+        if (bk.acc.empty() && !sq.metrics.empty()) bk.acc.resize(sq.metrics.size());
+        bk.count++;
+        for (size_t i = 0; i < sq.metrics.size(); i++) bk.acc[i].add(full.find(sq.metrics[i].second));
+      }
+    }
+
+    Json total = Json::obj();
+    total.set("count", Json::num((double)tot.count));
+    for (size_t i = 0; i < sq.metrics.size(); i++) total.set(metricKeys[i], tot.acc[i].value(sq.metrics[i].first));
+
+    Json rows = Json::arr();
+    if (!gf) {
+      rows.push(total);
+    } else {
+      std::vector<std::pair<GroupKey, Json>> items;
+      items.reserve(groups.size());
+      for (auto& kv : groups) {
+        Json r = Json::obj();
+        r.set(gf->name, groupKeyToJson(kv.first));
+        r.set("count", Json::num((double)kv.second.count));
+        for (size_t i = 0; i < sq.metrics.size(); i++) r.set(metricKeys[i], kv.second.acc[i].value(sq.metrics[i].first));
+        items.push_back({kv.first, std::move(r)});
+      }
+      std::sort(items.begin(), items.end(), [&](const std::pair<GroupKey, Json>& a, const std::pair<GroupKey, Json>& b) {
+        int c = 0;
+        if (sq.orderKey == "group") {
+          c = (a.first < b.first) ? -1 : (b.first < a.first) ? 1 : 0;
+        } else {
+          c = jsonValCmp(a.second.find(sq.orderKey), b.second.find(sq.orderKey));
+        }
+        if (c != 0) return sq.desc ? (c > 0) : (c < 0);
+        return a.first < b.first;
+      });
+      for (size_t i = 0; i < items.size() && (long)i < sq.limit; i++) rows.push(std::move(items[i].second));
+    }
+    Json out = Json::obj();
+    out.set("group", gf ? Json::str(gf->name) : Json::null());
+    out.set("by", sq.groupBy.empty() ? Json::null() : Json::str(sq.groupBy));
+    out.set("rows", std::move(rows));
+    out.set("total", std::move(total));
+    return ok(200, out);
   }
 
   Response list(const Model& m, const Request& rq, const std::vector<ListQuery::Filter>& extraFilters = {}) {
     ListQuery lq;
+    std::vector<ComputedFilter> cfs;
     for (auto& ef : extraFilters) lq.filters.push_back(ef);
     auto fm = rq.query.find("format");
     bool csv = fm != rq.query.end() && fm->second == "csv";
@@ -1265,6 +1434,7 @@ class Service {
     if (it != rq.query.end() && !parseInt(it->second, lq.offset)) return fail(400, "invalid_param", "offset debe ser un entero ≥ 0");
     it = rq.query.find("search");
     if (it != rq.query.end()) lq.search = it->second.substr(0, 200);
+    bool orderComputed = false;
     it = rq.query.find("order");
     if (it != rq.query.end() && !it->second.empty()) {
       std::string o = it->second;
@@ -1272,12 +1442,36 @@ class Service {
       if (c != std::string::npos) { lq.desc = o.substr(c + 1) == "desc"; o = o.substr(0, c); }
       if (!o.empty() && o[0] == '-') { lq.desc = true; o = o.substr(1); }
       if (o != "id" && !m.find(o)) return fail(400, "invalid_param", "no se puede ordenar por '" + o + "'");
-      if (const Field* cf = m.find(o)) if (cf->computed) return fail(400, "invalid_param", "no se puede ordenar por el campo calculado '" + o + "' (no está en la base de datos)");
+      if (const Field* cf = m.find(o)) if (cf->computed) orderComputed = true;
       lq.orderCol = o;
     }
-    { Response e; if (!parseFilters(m, rq, lq, e)) return e; }
-    Json page = db_->list(m, lq);
-    for (auto& kv : page.o) if (kv.first == "data") for (auto& r : kv.second.a) r = withComputed(m, r);
+    { Response e; if (!parseFilters(m, rq, lq, cfs, e)) return e; }
+    Json page;
+    if (!orderComputed && cfs.empty()) {
+      page = db_->list(m, lq);
+      for (auto& kv : page.o) if (kv.first == "data") for (auto& r : kv.second.a) r = withComputed(m, r);
+    } else {
+      auto stored = db_->scanRows(m, lq);
+      std::vector<Json> matched;
+      matched.reserve(stored.size());
+      for (auto& r : stored) {
+        Json full = withComputed(m, r);
+        if (matchesComputed(full, cfs)) matched.push_back(std::move(full));
+      }
+      std::sort(matched.begin(), matched.end(), [&](const Json& a, const Json& b) {
+        return lessRow(a, b, lq.orderCol, lq.desc);
+      });
+      long long total = (long long)matched.size();
+      Json data = Json::arr();
+      long long start = std::min<long long>(lq.offset, total);
+      long long end = std::min<long long>(total, start + lq.limit);
+      for (long long i = start; i < end; i++) data.push(std::move(matched[(size_t)i]));
+      page = Json::obj();
+      page.set("data", std::move(data));
+      page.set("total", Json::num((double)total));
+      page.set("limit", Json::num((double)lq.limit));
+      page.set("offset", Json::num((double)lq.offset));
+    }
     if (csv) return toCsv(m, page);
     return ok(200, page);
   }

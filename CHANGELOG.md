@@ -1,11 +1,16 @@
 # Cambios
 
-## Sin publicar (1.1.0)
+## 1.1.0 — campos calculados en resúmenes, filtros y ordenación
+
+### Añadido
+- **Campos calculados consultables:** ahora se puede filtrar (`?total=540`, `?total_gte=100`, `?vip=true`), ordenar (`?order=-total`) y agrupar o agregar en resúmenes (`GET /api/<ruta>/summary?group=vip&sum=total&avg=subtotal&min=total&max=total`) sobre campos calculados, respetando la misma semántica de `NULL` y desempate (`id ASC`) que SQLite. La ruta rápida en SQL se mantiene sin sobrecoste cuando la consulta no usa calculados.
+- **Panel web y OpenAPI:** el panel permite ordenar por columnas calculadas (`ƒ`), filtrar por ellas en la barra de Filtros y seleccionarlas en el diálogo **Resumen**. OpenAPI documenta los filtros de campos calculados.
+- **Versión centralizada (`src/version.hpp`):** CLI, servicio y servidor LSP comparten `DPX_VERSION`.
 
 ### Cambiado
-- **CI/Release:** acciones actualizadas a versiones con Node 24 (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/setup-node@v7`, `softprops/action-gh-release@v3`), eliminando los avisos de Node 20 obsoleto.
-- **Windows:** la compilación pasa de MSYS2 MINGW64 (en desuso) a **UCRT64**; el binario usa el runtime universal de C de Windows 10/11.
-- **Documentación:** `docs/VISION_VS_ESTADO.md` actualizado al estado 1.0 con la nueva ruta (1.1 → 2.0); `docs/ESTADO.md` indica que el `.vsix` se publica en cada Release.
+- **CI/Release:** acciones actualizadas a versiones con Node 24 (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/setup-node@v7`, `softprops/action-gh-release@v3`), eliminando los avisos de Node 20 obsoleto; `push` en CI se limita a `main` para evitar ejecuciones duplicadas en ramas con PR abierto.
+- **Windows:** la compilación pasa de MSYS2 MINGW64 (en desuso) a **UCRT64**, con detección automática vía `ldd` de todas las DLLs necesarias de `/ucrt64/bin/`.
+- **Documentación:** `docs/VISION_VS_ESTADO.md`, `docs/ESTADO.md`, `docs/API.md`, `docs/LANGUAGE.md`, `docs/PARA_IA.md` y `docs/ROADMAP.md` actualizados al estado 1.1.0.
 
 ## 1.0.0 — listo para producción
 

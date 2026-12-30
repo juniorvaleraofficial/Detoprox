@@ -314,7 +314,7 @@ ok("snippets nuevos (check, campo con regla, calculado) y comando de vista previ
   for (const k of ["Regla del modelo (check)", "Regla en un campo", "Campo calculado", "Relación con on_delete"]) assert(sn[k], k);
   const cmds = readJson("package.json").contributes.commands.map((c) => c.command);
   assert(cmds.includes("detoprox.preview") && cmds.includes("detoprox.studio"));
-  assert.strictEqual(readJson("package.json").version, "1.0.0");
+  assert.strictEqual(readJson("package.json").version, "1.1.0");
 });
 ok("on_delete: autocompletado de modos y solo ofrecido en campos ref", () => {
   const t = "model A { x: text }\nmodel B {\n  a: ref A on_delete \n  n: int \n}\n";

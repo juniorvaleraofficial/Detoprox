@@ -53,7 +53,7 @@ Si el modelo declara un `flow`, `POST` exige el estado inicial y `PUT` solo admi
   "total": { "count": 5, "sum_total": 495.5 } }
 ```
 
-No se puede agrupar ni calcular sobre un campo calculado (no está en la base de datos) → `400`. `total` siempre refleja todo lo filtrado, aunque `limit` recorte los grupos.
+Se puede agrupar y calcular (`sum`, `avg`, `min`, `max`) tanto sobre campos guardados como sobre **campos calculados** (desde la `1.1.0`). `total` siempre refleja todo lo filtrado, aunque `limit` recorte los grupos.
 
 ## Errores
 
@@ -66,7 +66,7 @@ Formato uniforme:
 
 | Estado | `code` | Cuándo |
 |---|---|---|
-| 400 | `invalid_json`, `invalid_param`, `invalid_id` | cuerpo/parámetros mal formados (incluye ordenar o filtrar por un campo calculado) |
+| 400 | `invalid_json`, `invalid_param`, `invalid_id` | cuerpo/parámetros mal formados |
 | 401 | `unauthorized` | falta el token o es incorrecto (cuando hay token maestro, usuarios o permisos declarados) |
 | 403 | `forbidden` | tu rol no puede hacer la operación o pasar a ese estado; el mensaje lista los roles permitidos |
 | 429 | `too_many_attempts` | demasiados intentos fallidos de inicio de sesión; `Retry-After` indica los segundos |
@@ -115,7 +115,7 @@ Un `no_overlap` incumplido devuelve `422 validation` con `details: [{"field": "<
 
 ## Campos calculados y reglas
 
-Las respuestas incluyen los campos calculados (en el orden declarado, después de los guardados). Enviarlos da `422`; ordenar o filtrar por ellos da `400`. Las reglas `check` incumplidas devuelven `422 validation` con un elemento en `details` por regla (`field` vacío si es una regla del modelo).
+Las respuestas incluyen los campos calculados (en el orden declarado, después de los guardados). Enviarlos en `POST`/`PUT` da `422`. Desde la `1.1.0`, sí se puede ordenar, filtrar y agrupar/agregar (`summary`) por ellos. Las reglas `check` incumplidas devuelven `422 validation` con un elemento en `details` por regla (`field` vacío si es una regla del modelo).
 
 ## Rutas anidadas (`1.0`)
 

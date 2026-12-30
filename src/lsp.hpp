@@ -13,6 +13,7 @@
 #include "fmt.hpp"
 #include "json.hpp"
 #include "platform.hpp"
+#include "version.hpp"
 
 namespace dpx {
 
@@ -48,7 +49,7 @@ class LspServer {
 
         Json info = Json::obj();
         info.set("name", Json::str("detoprox-lsp"));
-        info.set("version", Json::str("1.0.0"));
+        info.set("version", Json::str(DPX_VERSION));
 
         Json res = Json::obj();
         res.set("capabilities", std::move(caps));

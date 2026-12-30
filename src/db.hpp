@@ -151,6 +151,18 @@ class Database {
     return out;
   }
 
+  std::vector<Json> scanRows(const Model& m, const ListQuery& storedLq) {
+    std::lock_guard<std::mutex> g(mu_);
+    std::vector<Param> params;
+    std::string where = buildWhere(m, storedLq, params);
+    std::string sql = select(m) + " FROM " + q(m.route) + where + " ORDER BY id ASC";
+    Stmt st(db_, sql);
+    bind(st, params);
+    std::vector<Json> rows;
+    while (st.step() == SQLITE_ROW) rows.push_back(row(m, st.s));
+    return rows;
+  }
+
   Json summary(const Model& m, const SummaryQuery& sq) {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<Param> params;

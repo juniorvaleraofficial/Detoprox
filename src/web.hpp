@@ -137,15 +137,16 @@ function updatePrintHead(){const m=M(),fs=Object.entries(S.filters).filter(([,v]
 function renderFilterBar(){const m=M(),fb=$('#fbar');const n=activeFilterCount();$('#flt').textContent=n?'Filtros ('+n+')':'Filtros';fb.classList.toggle('open',S.fltOpen);if(!S.fltOpen)return;
  const ctrls=[];
  const setF=(k,v)=>{if(v===''||v==null)delete S.filters[k];else S.filters[k]=v;S.page=0;load()};
- for(const f of m.fields){if(f.computed)continue;
-  if(f.type==='enum'){const s=el('select',{onchange:e=>setF(f.name,e.target.value)},el('option',{value:''},'(todos)'),...f.values.map(o=>el('option',{value:o,selected:S.filters[f.name]===o},o)));ctrls.push(el('label',{class:'fctl'},f.name,s))}
-  else if(f.type==='bool'){const s=el('select',{onchange:e=>setF(f.name,e.target.value)},el('option',{value:''},'(todos)'),el('option',{value:'true',selected:S.filters[f.name]==='true'},'Sí'),el('option',{value:'false',selected:S.filters[f.name]==='false'},'No'));ctrls.push(el('label',{class:'fctl'},f.name,s))}
-  else if(f.type==='ref'){const mp=S.refs[f.refRoute]||new Map();const s=el('select',{onchange:e=>setF(f.name,e.target.value)},el('option',{value:''},'(todos)'));mp.forEach((lab,rid)=>s.append(el('option',{value:String(rid),selected:S.filters[f.name]===String(rid)},lab)));ctrls.push(el('label',{class:'fctl'},f.name,s))}
+ for(const f of m.fields){
+  const flab=f.name+(f.computed?' (ƒ)':'');
+  if(f.type==='enum'){const s=el('select',{onchange:e=>setF(f.name,e.target.value)},el('option',{value:''},'(todos)'),...f.values.map(o=>el('option',{value:o,selected:S.filters[f.name]===o},o)));ctrls.push(el('label',{class:'fctl'},flab,s))}
+  else if(f.type==='bool'){const s=el('select',{onchange:e=>setF(f.name,e.target.value)},el('option',{value:''},'(todos)'),el('option',{value:'true',selected:S.filters[f.name]==='true'},'Sí'),el('option',{value:'false',selected:S.filters[f.name]==='false'},'No'));ctrls.push(el('label',{class:'fctl'},flab,s))}
+  else if(f.type==='ref'){const mp=S.refs[f.refRoute]||new Map();const s=el('select',{onchange:e=>setF(f.name,e.target.value)},el('option',{value:''},'(todos)'));mp.forEach((lab,rid)=>s.append(el('option',{value:String(rid),selected:S.filters[f.name]===String(rid)},lab)));ctrls.push(el('label',{class:'fctl'},flab,s))}
   else if(f.type==='date'||f.type==='datetime'||f.type==='int'||f.type==='decimal'){
    const tp=f.type==='date'?'date':f.type==='datetime'?'datetime-local':'number';
    const i1=el('input',{type:tp,placeholder:'desde',value:S.filters[f.name+'_gte']||'',step:f.type==='decimal'?'any':null,onchange:e=>setF(f.name+'_gte',e.target.value)});
    const i2=el('input',{type:tp,placeholder:'hasta',value:S.filters[f.name+'_lte']||'',step:f.type==='decimal'?'any':null,onchange:e=>setF(f.name+'_lte',e.target.value)});
-   ctrls.push(el('div',{class:'fctl'},el('span',{},f.name+' (desde / hasta)'),el('div',{class:'fpair'},i1,i2)))
+   ctrls.push(el('div',{class:'fctl'},el('span',{},flab+' (desde / hasta)'),el('div',{class:'fpair'},i1,i2)))
   }}
  if(n)ctrls.push(el('button',{class:'gh sm',type:'button',onclick:()=>{S.filters={};S.page=0;load()}},'Limpiar filtros'));
  fb.replaceChildren(...(ctrls.length?ctrls:[el('span',{class:'mu'},'Este modelo no tiene filtros por campo; usa la búsqueda de texto.')]))}
@@ -156,7 +157,7 @@ function cell(f,v){if(v===null||v===undefined)return el('span',{class:'mu'},'—
 async function loadRefs(m){for(const f of m.fields)if(f.type==='ref'&&f.refRoute){try{const d=await api('GET','/api/'+f.refRoute+'?limit=200&order=id');const tm=S.schema.models.find(x=>x.route===f.refRoute);const lf=tm&&tm.fields.find(x=>x.type==='text');S.refs[f.refRoute]=new Map(d.data.map(r=>[r.id,'#'+r.id+(lf&&r[lf.name]?' · '+r[lf.name]:'')]))}catch(e){}}}
 async function load(){const m=M();$('#new').style.display=can('create')?'':'none';$('#imp').style.display=can('create')?'':'none';$('#exp').style.display=can('read')?'':'none';$('#rsm').style.display=can('read')?'':'none';await loadRefs(m);renderFilterBar();updatePrintHead();const ord=(S.desc?'-':'')+S.order;const qs=new URLSearchParams({limit:S.size,offset:S.page*S.size,order:ord});if(S.q)qs.set('search',S.q);applyFilterParams(qs);
  const cols=[{name:'id',type:'int'},...m.fields];
- $('#th').replaceChildren(el('tr',{},cols.map(c=>el('th',{title:c.computed?'Calculado: '+c.expr:null,style:c.computed?'cursor:default':null,onclick:c.computed?null:()=>{if(S.order===c.name)S.desc=!S.desc;else{S.order=c.name;S.desc=false}load()}},c.name+(c.computed?' ƒ':'')+(S.order===c.name?(S.desc?' ▼':' ▲'):''))),el('th',{})));
+ $('#th').replaceChildren(el('tr',{},cols.map(c=>el('th',{title:c.computed?'Calculado: '+c.expr:null,onclick:()=>{if(S.order===c.name)S.desc=!S.desc;else{S.order=c.name;S.desc=false}load()}},c.name+(c.computed?' ƒ':'')+(S.order===c.name?(S.desc?' ▼':' ▲'):''))),el('th',{})));
  let d;try{d=await api('GET','/api/'+m.route+'?'+qs)}catch(e){$('#tb').replaceChildren();$('#emp').replaceChildren(el('div',{class:'empty'},el('b',{},'No se pudo cargar '+m.name),e.message));toast(e.message,1);return}
  $('#tb').replaceChildren(...d.data.map(r=>el('tr',{},cols.map(c=>el('td',{},cell(c,r[c.name]))),el('td',{class:'act'},...relBtns(r),...transBtns(r),can('update')?el('button',{class:'gh sm',onclick:()=>form(r)},'Editar'):null,can('delete')?el('button',{class:'dn sm',onclick:()=>del(r)},'Borrar'):null))));
  $('#emp').replaceChildren(d.data.length?'':el('div',{class:'empty'},el('b',{},S.q||activeFilterCount()?'Sin resultados':'Aún no hay datos'),S.q||activeFilterCount()?'Prueba ajustando la búsqueda o los filtros.':'Pulsa “+ Nuevo” para crear el primer registro de '+m.name+'.'));
@@ -178,13 +179,13 @@ function form(row){const m=M(),dlg=$('#dlg'),frm=$('#frm');const errs={};const f
   catch(e){if(e.details&&e.details.length){const unmapped=[];e.details.forEach(d=>{if(errs[d.field])errs[d.field].textContent=d.message;else unmapped.push(d.message)});if(unmapped.length){fer.textContent=unmapped.join(' · ');toast(unmapped[0],1)}else if(!e.details.some(d=>errs[d.field])){fer.textContent=e.message;toast(e.message,1)}}else{fer.textContent=e.message;toast(e.message,1)}}};
  dlg.showModal();const first=frm.querySelector('input');if(first)first.focus()}
 async function del(r){if(!confirm('¿Borrar el registro #'+r.id+'?'))return;try{await api('DELETE','/api/'+M().route+'/'+r.id);toast('Eliminado');if(S.page>0&&$('#tb').children.length===1)S.page--;load()}catch(e){toast(e.message,1)}}
-async function showSummary(){const m=M(),dlg=$('#sumdlg'),frm=$('#sumfrm');const stored=m.fields.filter(f=>!f.computed);
- const groups=stored.filter(f=>['enum','text','bool','ref','date','datetime','int'].includes(f.type));const nums=stored.filter(f=>f.type==='int'||f.type==='decimal');
+async function showSummary(){const m=M(),dlg=$('#sumdlg'),frm=$('#sumfrm');
+ const groups=m.fields.filter(f=>['enum','text','bool','ref','date','datetime','int'].includes(f.type));const nums=m.fields.filter(f=>f.type==='int'||f.type==='decimal');
  const fmt=v=>typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):String(v);
- const gsel=el('select',{},el('option',{value:''},'(sin agrupar)'),...groups.map(f=>el('option',{value:f.name},'Agrupar por '+f.name)));
- const dflt=groups.find(f=>['enum','bool','ref'].includes(f.type))||groups[0];if(dflt)gsel.value=dflt.name;
+ const gsel=el('select',{},el('option',{value:''},'(sin agrupar)'),...groups.map(f=>el('option',{value:f.name},'Agrupar por '+f.name+(f.computed?' (ƒ)':''))));
+ const dflt=groups.find(f=>['enum','bool','ref'].includes(f.type)&&!f.computed)||groups.find(f=>['enum','bool','ref'].includes(f.type))||groups[0];if(dflt)gsel.value=dflt.name;
  const bsel=el('select',{style:'display:none'},el('option',{value:'day'},'por día'),el('option',{value:'month'},'por mes'),el('option',{value:'year'},'por año'));bsel.value='month';
- const msel=el('select',{},el('option',{value:'count'},'Número de registros'),...nums.flatMap(f=>[el('option',{value:'sum:'+f.name},'Suma de '+f.name),el('option',{value:'avg:'+f.name},'Promedio de '+f.name)]));if(nums.length)msel.value='sum:'+nums[0].name;
+ const msel=el('select',{},el('option',{value:'count'},'Número de registros'),...nums.flatMap(f=>[el('option',{value:'sum:'+f.name},'Suma de '+f.name+(f.computed?' (ƒ)':'')),el('option',{value:'avg:'+f.name},'Promedio de '+f.name+(f.computed?' (ƒ)':''))]));if(nums.length)msel.value='sum:'+nums[0].name;
  const out=el('div',{class:'sumout'});
  async function run(){const gf=groups.find(f=>f.name===gsel.value);const isDate=gf&&(gf.type==='date'||gf.type==='datetime');bsel.style.display=isDate?'':'none';
   const qs=new URLSearchParams();if(gf)qs.set('group',gf.name+(isDate?':'+bsel.value:''));let key='count';if(msel.value!=='count'){const[fn,fld]=msel.value.split(':');qs.set(fn,fld);key=fn+'_'+fld}
