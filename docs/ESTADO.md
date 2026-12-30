@@ -6,7 +6,7 @@
 - **API REST y SQLite (`src/db.hpp`, `src/service.hpp`):** CRUD, búsqueda, filtros por campo e intervalos (`_gte`/`_lte`), rutas anidadas (`/api/<padre>/<id>/<hijo>[?via=<campo>]`), `on_delete` transaccional con protección ante ciclos, resúmenes (`/summary`), CSV import/export transaccional, recarga atómica en vivo.
 - **Seguridad y operación:** contraseñas PBKDF2-HMAC-SHA256 (120 000 iteraciones), sesiones con caducidad (`--session-hours`), tokens de API con caducidad opcional (`--expires-days`), cambio de contraseña de autoservicio (`POST /_password`), límite de intentos con `--trust-proxy`, auditoría persistente (`_dpx_audit`, `GET /api/_audit`, `dpx audit`), `--private-schema`, `--cors`, copias de seguridad en caliente (`dpx backup`).
 - **Herramientas y experiencia de desarrollo:** Detoprox Studio (`dpx studio`), servidor LSP (`dpx lsp`), formateador canónico (`dpx fmt`), generador IA con autocorrección (`dpx ask`), guía offline (`dpx prompt`), extensión de VS Code `1.0.0`, cliente TypeScript completo + hooks de React, y 9 plantillas (`contactos`, `tareas`, `inventario`, `tienda`, `pedidos`, `reservas`, `hotel`, `clinica`, `facturacion`).
-- **Portabilidad y despliegue:** capa `src/platform.hpp` (Linux, macOS y Windows nativo con Winsock/`BCryptGenRandom`), `Dockerfile`, `deploy/docker-compose.yml`, `deploy/Caddyfile`, `deploy/nginx.conf`, `deploy/detoprox.service`, `docs/DEPLOY.md`, y workflows de CI/Release para los tres sistemas operativos.
+- **Portabilidad y despliegue:** capa `src/platform.hpp` (Linux, macOS y Windows nativo con Winsock/`BCryptGenRandom`), `Dockerfile`, `deploy/docker-compose.yml`, `deploy/Caddyfile`, `deploy/nginx.conf`, `deploy/detoprox.service`, `docs/DEPLOY.md`, y workflows de CI/Release para los tres sistemas operativos (acciones en Node 24; Windows con MSYS2 UCRT64).
 
 ## Suite de verificación
 
@@ -19,4 +19,4 @@
 
 - La compilación en macOS y Windows nativo se valida a través de GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`), ya que el entorno local de desarrollo es Linux.
 - El TLS/HTTPS se delega a un proxy inverso (Caddy/Nginx); ver [DEPLOY.md](DEPLOY.md).
-- La extensión de VS Code `1.0.0` está verificada a nivel de lógica, gramática e integración con `dpx check - --json`; su publicación en Marketplace queda lista para cuando el autor decida empaquetar `.vsix`.
+- La extensión de VS Code `1.0.0` está verificada a nivel de lógica, gramática e integración con `dpx check - --json`; se publica como `detoprox-<versión>.vsix` (con su `.sha256`) en cada Release de GitHub; la publicación en Marketplace queda para la fase 1.4.

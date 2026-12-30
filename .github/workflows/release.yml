@@ -15,7 +15,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dependencias (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
@@ -28,7 +28,7 @@ jobs:
           tar czf "$NAME.tar.gz" "$NAME"
           (shasum -a 256 "$NAME.tar.gz" || sha256sum "$NAME.tar.gz") > "$NAME.tar.gz.sha256"
       - name: Publicar en el release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dpx-*.tar.gz
@@ -40,16 +40,16 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-python
-            mingw-w64-x86_64-curl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-curl
             zip
       - name: Compilar y probar (Windows)
         env:
@@ -65,11 +65,11 @@ jobs:
         run: |
           NAME="dpx-${GITHUB_REF_NAME}-Windows-x86_64"
           mkdir "$NAME" && cp build/dpx.exe README.md LICENSE "$NAME"/ && cp -r examples "$NAME"/
-          cp /mingw64/bin/libsqlite3-0.dll /mingw64/bin/libwinpthread-1.dll "$NAME"/ 2>/dev/null || true
+          cp /ucrt64/bin/libsqlite3-0.dll /ucrt64/bin/libwinpthread-1.dll "$NAME"/ 2>/dev/null || true
           zip -r "$NAME.zip" "$NAME"
           sha256sum "$NAME.zip" > "$NAME.zip.sha256"
       - name: Publicar en el release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dpx-*.zip
@@ -78,8 +78,8 @@ jobs:
   build-vsix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Empaquetar extensión VS Code
@@ -89,7 +89,7 @@ jobs:
           (cd editors/vscode && npx --yes @vscode/vsce package --skip-license -o "../../$VSIX")
           sha256sum "$VSIX" > "$VSIX.sha256"
       - name: Publicar VSIX en el release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             detoprox-*.vsix

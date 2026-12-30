@@ -44,10 +44,10 @@ docker compose exec detoprox dpx users add ana /data/app.dpx --role recepcion --
 
 ## Opción 3: Windows nativo
 
-Descarga `dpx-v1.0.0-Windows-x86_64.zip` desde Releases o compila con MSYS2 (MinGW64):
+Descarga `dpx-v1.0.0-Windows-x86_64.zip` desde Releases o compila con MSYS2 (terminal «MSYS2 UCRT64»):
 
 ```bash
-pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-sqlite3
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sqlite3
 g++ -std=c++17 -O2 -Wall -Wextra -pthread src/main.cpp -o build/dpx.exe -lsqlite3 -lws2_32 -lbcrypt -static-libgcc -static-libstdc++
 ```
 
