@@ -12,7 +12,7 @@ build/dpx: src/main.cpp $(HEADERS)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) src/main.cpp -o $@ $(LDLIBS)
 
-build/test_core: tests/test_core.cpp src/dtp.hpp src/json.hpp
+build/test_core: tests/test_core.cpp src/dtp.hpp src/fmt.hpp src/json.hpp src/platform.hpp src/expr.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) tests/test_core.cpp -o $@
 

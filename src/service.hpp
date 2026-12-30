@@ -8,15 +8,18 @@
 #include <mutex>
 #include <sstream>
 
+#include "ai.hpp"
 #include "db.hpp"
 #include "dtp.hpp"
+#include "fmt.hpp"
 #include "gen.hpp"
 #include "http.hpp"
 #include "rand.hpp"
 #include "sha256.hpp"
+#include "studio.hpp"
 #include "web.hpp"
 
-#define DPX_VERSION "0.11.0"
+#define DPX_VERSION "0.12.0"
 
 // Coste de PBKDF2 para las contraseñas (≈0,1 s por comprobación): frena los ataques de fuerza bruta si se filtra la base de datos.
 static const unsigned DPX_PASS_ITERATIONS = 120000;
@@ -70,6 +73,7 @@ class Service {
   // (no contienen datos). Es un secreto compartido: úsalo con HTTPS (proxy) si sale de tu máquina.
   void setToken(std::string t) { token_ = std::move(t); }
   void setSessionHours(double h) { if (h > 0) sessionTtl_ = (long long)(h * 3600); }
+  void setStudio(bool on) { studioEnabled_ = on; }
   bool hasToken() const { return !token_.empty(); }
   void backupTo(const std::string& dest) { if (db_) db_->backupTo(dest); }
 
@@ -96,6 +100,18 @@ class Service {
     if (!rt) return fail(503, "not_ready", "el servicio aún no está listo");
     if (rq.method == "OPTIONS") { Response r; r.status = 204; r.body = ""; return r; }
     const std::string& p = rq.path;
+
+    if (p == "/studio") {
+      if (!studioEnabled_) return fail(404, "not_found", "ruta no encontrada");
+      if (rq.method != "GET") return notAllowed("GET");
+      Response r; r.ctype = "text/html; charset=utf-8"; r.body = STUDIO_HTML;
+      r.headers.push_back({"Cache-Control", "no-cache"});
+      return r;
+    }
+    if (p.rfind("/_studio/", 0) == 0) {
+      if (!studioEnabled_) return fail(404, "not_found", "ruta no encontrada");
+      return handleStudio(rt->app, rq);
+    }
 
     if (p == "/_login") return login(rq);
     if (p == "/_logout") {  // cierra la sesión (si el token es de sesión); siempre 204
@@ -200,6 +216,144 @@ class Service {
   std::string lastError_;
   std::string token_;
   long long sessionTtl_ = 12 * 3600;  // duración de una sesión de inicio de sesión
+  bool studioEnabled_ = false;
+
+  static Json checkJsonObj(const std::string& src, const std::string& file) {
+    Json out = Json::obj();
+    try {
+      App app = parse(src, file);
+      out.set("ok", Json::boolean(true));
+      out.set("app", Json::str(app.name));
+      Json ms = Json::arr();
+      for (auto& m : app.models) {
+        Json mj = Json::obj();
+        mj.set("name", Json::str(m.name));
+        mj.set("route", Json::str("/api/" + m.route));
+        ms.push(std::move(mj));
+      }
+      out.set("models", std::move(ms));
+      out.set("diagnostics", Json::arr());
+    } catch (const ParseError& e) {
+      Json d = Json::obj();
+      d.set("file", Json::str(file));
+      d.set("line", Json::num(e.line));
+      d.set("col", Json::num(e.col));
+      d.set("message", Json::str(e.msg));
+      std::string key = "¿quisiste decir '";
+      size_t a = e.msg.find(key);
+      if (a != std::string::npos) {
+        a += key.size();
+        size_t b = e.msg.find('\'', a);
+        if (b != std::string::npos) d.set("suggestion", Json::str(e.msg.substr(a, b - a)));
+      }
+      Json arr = Json::arr();
+      arr.push(std::move(d));
+      out.set("ok", Json::boolean(false));
+      out.set("diagnostics", std::move(arr));
+    }
+    return out;
+  }
+
+  Response handleStudio(const App& app, const Request& rq) {
+    // Protección CSRF: los sitios externos no pueden añadir X-DPX-Studio con CORS por defecto.
+    auto hdrIt = rq.headers.find("x-dpx-studio");
+    if (hdrIt == rq.headers.end() || hdrIt->second != "1")
+      return fail(403, "forbidden", "cabecera X-DPX-Studio: 1 requerida");
+    const std::string& p = rq.path;
+    bool sensitive = (p == "/_studio/source" || p == "/_studio/save" || p == "/_studio/ask");
+    if (sensitive && authRequired(app)) {
+      Identity who = authenticate(rq);
+      if (!who.authed) {
+        Response r = fail(401, "unauthorized", "se requiere sesión de administrador para Detoprox Studio");
+        r.headers.push_back({"WWW-Authenticate", "Bearer"});
+        return r;
+      }
+      if (!who.super && who.role != "admin")
+        return fail(403, "forbidden", "solo el rol 'admin' puede editar el archivo .dpx en Studio");
+    }
+    if (p == "/_studio/source") {
+      if (rq.method != "GET") return notAllowed("GET");
+      std::ifstream in(file_, std::ios::binary);
+      if (!in) return fail(500, "io_error", "no se pudo leer '" + file_ + "'");
+      std::ostringstream ss; ss << in.rdbuf();
+      Json j = Json::obj();
+      j.set("file", Json::str(file_));
+      j.set("source", Json::str(ss.str()));
+      Response r = ok(200, j);
+      r.headers.push_back({"Cache-Control", "no-store"});
+      return r;
+    }
+    if (p == "/_studio/check") {
+      if (rq.method != "POST") return notAllowed("POST");
+      Json body;
+      if (!readBody(rq, body) || body.kind != Json::Obj) return fail(400, "invalid_json", "envía {\"source\": \"...\"}");
+      const Json* s = body.find("source");
+      if (!s || s->kind != Json::Str) return fail(400, "invalid_request", "falta 'source'");
+      return ok(200, checkJsonObj(s->s, file_));
+    }
+    if (p == "/_studio/fmt") {
+      if (rq.method != "POST") return notAllowed("POST");
+      Json body;
+      if (!readBody(rq, body) || body.kind != Json::Obj) return fail(400, "invalid_json", "envía {\"source\": \"...\"}");
+      const Json* s = body.find("source");
+      if (!s || s->kind != Json::Str) return fail(400, "invalid_request", "falta 'source'");
+      try {
+        App parsed = parse(s->s, file_);
+        std::string formatted = formatDpx(parsed, s->s);
+        parse(formatted, file_);
+        Json j = Json::obj();
+        j.set("source", Json::str(formatted));
+        return ok(200, j);
+      } catch (const ParseError& e) {
+        return fail(422, "parse_error", e.what());
+      }
+    }
+    if (p == "/_studio/save") {
+      if (rq.method != "POST") return notAllowed("POST");
+      Json body;
+      if (!readBody(rq, body) || body.kind != Json::Obj) return fail(400, "invalid_json", "envía {\"source\": \"...\"}");
+      const Json* s = body.find("source");
+      if (!s || s->kind != Json::Str) return fail(400, "invalid_request", "falta 'source'");
+      Json chk = checkJsonObj(s->s, file_);
+      if (!chk.find("ok")->b) return ok(422, chk);
+      std::string tmpPath = file_ + ".dpxtmp";
+      {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out) return fail(500, "io_error", "no se pudo escribir el archivo temporal");
+        out << s->s;
+      }
+      std::error_code ec;
+      std::filesystem::rename(tmpPath, file_, ec);
+      if (ec) {
+        std::filesystem::remove(tmpPath, ec);
+        return fail(500, "io_error", "no se pudo reemplazar '" + file_ + "'");
+      }
+      std::string err;
+      if (!reload(err)) return fail(422, "reload_error", err);
+      auto nrt = runtime();
+      Json j = Json::obj();
+      j.set("ok", Json::boolean(true));
+      j.set("version", Json::num((double)(nrt ? nrt->version : 0)));
+      return ok(200, j);
+    }
+    if (p == "/_studio/ask") {
+      if (rq.method != "POST") return notAllowed("POST");
+      Json body;
+      if (!readBody(rq, body) || body.kind != Json::Obj) return fail(400, "invalid_json", "envía {\"prompt\": \"...\", \"source\": \"...\"}");
+      const Json* pr = body.find("prompt");
+      if (!pr || pr->kind != Json::Str || pr->s.empty()) return fail(400, "invalid_request", "falta 'prompt'");
+      std::string curSrc;
+      if (const Json* s = body.find("source")) if (s->kind == Json::Str) curSrc = s->s;
+      AiResult ar = askAi(AiConfig::fromEnv(), pr->s, curSrc);
+      if (!ar.ok) return fail(ar.error.find("DPX_AI_KEY") != std::string::npos ? 503 : 422, "ai_error", ar.error);
+      Json j = Json::obj();
+      j.set("ok", Json::boolean(true));
+      j.set("code", Json::str(ar.code));
+      j.set("attempts", Json::num((double)ar.attempts));
+      return ok(200, j);
+    }
+    return fail(404, "not_found", "ruta de Studio no encontrada");
+  }
 
   // Límite de intentos de inicio de sesión (en memoria: se reinicia al reiniciar el servidor).
   struct Attempts { int fails = 0; long long last = 0, lockUntil = 0; };

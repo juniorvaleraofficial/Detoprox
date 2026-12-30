@@ -12,6 +12,7 @@
 #include <iostream>
 #include <thread>
 
+#include "lsp.hpp"
 #include "service.hpp"
 #include "prompt.hpp"
 #include "templates.hpp"
@@ -26,9 +27,16 @@ static void usage() {
 R"(Detoprox )" DPX_VERSION R"( — de una descripción .dpx a una app funcionando.
 
 Uso:
-  dpx run <archivo.dpx> [--port N] [--host IP] [--db ruta] [--open] [--token T] [--session-hours H] [--backup-every H] [--backup-keep N]
+  dpx run <archivo.dpx> [--port N] [--host IP] [--db ruta] [--open] [--studio] [--token T] [--session-hours H] [--backup-every H] [--backup-keep N]
         Levanta API REST + panel web + docs. Recarga sola al editar el .dpx.
         Con un token (--token o la variable DPX_TOKEN) la API exige Authorization: Bearer <token>.
+  dpx studio <archivo.dpx> [--port N] [--host IP] [--db ruta] [--open]
+        Arranca Detoprox Studio (editor web + diseñador visual + asistente IA + app viva en /studio).
+  dpx fmt <archivo.dpx> [--write] [--check]
+        Formatea el archivo .dpx de forma canónica (--write sobrescribe; --check sale con 1 si falta formatear).
+  dpx lsp                            Servidor de lenguaje (LSP) por stdio JSON-RPC 2.0.
+  dpx ask "<descripción>" [-o salida.dpx]
+        Genera un archivo .dpx validado usando una API OpenAI-compatible (DPX_AI_KEY, DPX_AI_URL, DPX_AI_MODEL).
   dpx backup <archivo.dpx> [destino.db]   Copia de seguridad consistente (se puede hacer con el servidor en marcha).
         Sin destino la guarda en backups/. Opciones: --keep N (conserva solo las N últimas), --check <archivo.db> (verifica una copia).
   dpx prompt                         Imprime una guía para que una IA (ChatGPT, Claude…) escriba tu .dpx a partir de una descripción.
@@ -48,7 +56,7 @@ Uso:
   dpx version | help
 
 Ejemplo:
-  dpx new inventario mi_app.dpx && dpx run mi_app.dpx
+  dpx new inventario mi_app.dpx && dpx studio mi_app.dpx
 )";
 }
 
@@ -77,7 +85,7 @@ static std::string optval(int argc, char** argv, const char* flag, const std::st
 }
 // Primer argumento que es el archivo (acepta las opciones antes o después; "-" = stdin).
 static std::string fileArg(int argc, char** argv) {
-  static const char* withValue[] = {"-o", "--port", "--host", "--db", "--name", "--role", "--keep", "--check", "--session-hours", "--backup-every", "--backup-keep", "--token"};
+  static const char* withValue[] = {"-o", "--port", "--host", "--db", "--name", "--role", "--keep", "--check", "--session-hours", "--backup-every", "--backup-keep", "--token", "--from"};
   for (int i = 2; i < argc; i++) {
     std::string a = argv[i];
     bool isValue = false;
@@ -205,7 +213,7 @@ static std::string doBackup(const std::string& dest, Fn&& copy) {
   return "";
 }
 
-static int cmdRun(int argc, char** argv) {
+static int cmdRun(int argc, char** argv, bool forceStudio = false) {
   std::string file = fileArg(argc, argv);
   if (file.empty() || file == "-") { usage(); return 2; }
   warnExt(file);
@@ -214,6 +222,8 @@ static int cmdRun(int argc, char** argv) {
   if (port < 1 || port > 65535) { std::cerr << "error: puerto inválido\n"; return 2; }
 
   Service svc(file, optval(argc, argv, "--db"));
+  bool studio = forceStudio || hasflag(argc, argv, "--studio");
+  svc.setStudio(studio);
   std::string err;
   std::string token = optval(argc, argv, "--token");
   if (!token.empty()) std::cerr << "aviso: --token queda visible en la lista de procesos; es más seguro usar la variable de entorno DPX_TOKEN.\n";
@@ -234,6 +244,7 @@ static int cmdRun(int argc, char** argv) {
   std::string url = "http://" + (host == "0.0.0.0" ? std::string("localhost") : host) + ":" + std::to_string(port);
   std::cout << "\n  Detoprox " DPX_VERSION " — " << rt->app.name << "\n\n"
             << "  App        " << url << "/\n"
+            << (studio ? "  Studio     " + url + "/studio\n" : "")
             << "  API docs   " << url << "/docs\n"
             << "  OpenAPI    " << url << "/openapi.json\n"
             << "  Cliente TS " << url << "/client.ts\n\n  Modelos:";
@@ -438,12 +449,95 @@ static int cmdUsers(int argc, char** argv) {
   }
 }
 
+static int cmdFmt(int argc, char** argv) {
+  std::string file = fileArg(argc, argv);
+  if (file.empty()) { std::cerr << "uso: dpx fmt <archivo.dpx> [--write] [--check]\n"; return 2; }
+  std::string src;
+  if (file == "-") src.assign(std::istreambuf_iterator<char>(std::cin), {});
+  else if (!readFile(file, src)) { std::cerr << "error: no se pudo leer '" << file << "'\n"; return 1; }
+  try {
+    App app = parse(src, file);
+    std::string formatted = formatDpx(app, src);
+    parse(formatted, file);  // verificación round-trip
+    if (hasflag(argc, argv, "--check")) {
+      if (src == formatted) return 0;
+      std::cerr << file << ": necesita formateo (ejecuta: dpx fmt " << file << " --write)\n";
+      return 1;
+    }
+    if (hasflag(argc, argv, "--write")) {
+      if (file == "-") { std::cerr << "error: --write requiere una ruta de archivo\n"; return 2; }
+      std::string tmpPath = file + ".dpxtmp";
+      {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out) { std::cerr << "error: no se pudo escribir '" << tmpPath << "'\n"; return 1; }
+        out << formatted;
+      }
+      std::error_code ec;
+      fs::rename(tmpPath, file, ec);
+      if (ec) { fs::remove(tmpPath, ec); std::cerr << "error: no se pudo reemplazar '" << file << "'\n"; return 1; }
+      std::cout << "✔ formateado " << file << "\n";
+      return 0;
+    }
+    std::cout << formatted;
+    return 0;
+  } catch (const ParseError& e) {
+    std::cerr << "error: " << e.what() << "\n";
+    return 1;
+  }
+}
+
+static int cmdAsk(int argc, char** argv) {
+  std::string desc;
+  for (int i = 2; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "-o" || a == "--from") { i++; continue; }
+    if (!a.empty() && a[0] == '-') continue;
+    desc += (desc.empty() ? "" : " ") + a;
+  }
+  if (desc.empty()) {
+    std::cerr << "uso: dpx ask \"<descripción de la app>\" [-o archivo.dpx] [--from base.dpx]\n";
+    return 2;
+  }
+  AiConfig cfg = AiConfig::fromEnv();
+  if (cfg.apiKey.empty() && cfg.url.find("127.0.0.1") == std::string::npos && cfg.url.find("localhost") == std::string::npos) {
+    std::cerr << "error: falta la variable de entorno DPX_AI_KEY.\n"
+              << "  Configura DPX_AI_KEY (y opcionalmente DPX_AI_URL y DPX_AI_MODEL) para usar 'dpx ask',\n"
+              << "  o usa la guía sin conexión:  dpx prompt > guia.md\n";
+    return 2;
+  }
+  std::string baseSrc;
+  std::string fromFile = optval(argc, argv, "--from");
+  if (!fromFile.empty() && !readFile(fromFile, baseSrc)) {
+    std::cerr << "error: no se pudo leer '" << fromFile << "'\n";
+    return 1;
+  }
+  AiResult res = askAi(cfg, desc, baseSrc);
+  if (!res.ok) {
+    std::cerr << "error tras " << res.attempts << " intento(s): " << res.error << "\n";
+    return 1;
+  }
+  std::string outPath = optval(argc, argv, "-o");
+  if (!outPath.empty()) {
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out) { std::cerr << "error: no se pudo escribir '" << outPath << "'\n"; return 1; }
+    out << res.code;
+    std::cerr << "✔ generado y validado en " << outPath << " (" << res.attempts << " intento(s))\n";
+    return 0;
+  }
+  std::cout << res.code;
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) { usage(); return 0; }
   std::string cmd = argv[1];
   if (cmd == "help" || cmd == "--help" || cmd == "-h") { usage(); return 0; }
   if (cmd == "version" || cmd == "--version") { std::cout << "dpx " DPX_VERSION "\n"; return 0; }
-  if (cmd == "run" || cmd == "serve") return cmdRun(argc, argv);
+  if (cmd == "run" || cmd == "serve") return cmdRun(argc, argv, false);
+  if (cmd == "studio") return cmdRun(argc, argv, true);
+  if (cmd == "fmt") return cmdFmt(argc, argv);
+  if (cmd == "lsp") { LspServer lsp; return lsp.run(); }
+  if (cmd == "ask") return cmdAsk(argc, argv);
   if (cmd == "users") return cmdUsers(argc, argv);
   if (cmd == "backup") return cmdBackup(argc, argv);
   if (cmd == "prompt") { std::cout << PROMPT_GUIDE; return 0; }

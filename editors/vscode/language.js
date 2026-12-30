@@ -23,20 +23,26 @@ const ANNOTATIONS = {
   minlen: { doc: "Longitud mínima en caracteres (`text`): `minlen(2)`.", types: ["text", "string"] },
   maxlen: { doc: "Longitud máxima en caracteres (`text`): `maxlen(80)`.", types: ["text", "string"] },
   check: { doc: 'Regla de validación: `check fin > inicio message "texto"`. Si algún campo está vacío la regla se omite.' },
+  on_delete: { doc: "Acción transaccional al borrar el registro referenciado (`ref`): `on_delete restrict | cascade | set_null`.", types: ["ref"] },
 };
 
 const FUNCTIONS = {
   len: { sig: "len(texto) → número", doc: "Cantidad de caracteres." },
-  lower: { sig: "lower(texto) → texto", doc: "Minúsculas (solo letras ASCII)." },
-  upper: { sig: "upper(texto) → texto", doc: "Mayúsculas (solo letras ASCII)." },
+  lower: { sig: "lower(texto) → texto", doc: "Minúsculas (ASCII y Latin-1)." },
+  upper: { sig: "upper(texto) → texto", doc: "Mayúsculas (ASCII y Latin-1)." },
+  trim: { sig: "trim(texto) → texto", doc: "Elimina espacios, tabulaciones y saltos de línea al principio y final." },
   contains: { sig: "contains(texto, parte) → verdadero/falso", doc: "¿El texto contiene la parte?" },
   startswith: { sig: "startswith(texto, prefijo) → verdadero/falso", doc: "¿El texto empieza por el prefijo?" },
+  endswith: { sig: "endswith(texto, sufijo) → verdadero/falso", doc: "¿El texto termina con el sufijo?" },
   abs: { sig: "abs(número) → número", doc: "Valor absoluto." },
   round: { sig: "round(número[, decimales]) → número", doc: "Redondea (por defecto a 0 decimales, máximo 15)." },
   min: { sig: "min(a, b) → número", doc: "El menor de dos números." },
   max: { sig: "max(a, b) → número", doc: "El mayor de dos números." },
   if: { sig: "if(condición, a, b) → tipo de a y b", doc: "Devuelve `a` si la condición es verdadera y `b` si es falsa." },
+  coalesce: { sig: "coalesce(valor, respaldo) → mismo tipo", doc: "Devuelve `valor` si no está vacío; si no, `respaldo`." },
   today: { sig: "today() → texto", doc: "Fecha de hoy (UTC) como `AAAA-MM-DD`; se compara bien con campos `date`." },
+  now: { sig: "now() → texto", doc: "Fecha y hora actual (UTC) ISO 8601 (`AAAA-MM-DDTHH:MM:SSZ`)." },
+  days_between: { sig: "days_between(fecha1, fecha2) → número", doc: "Diferencia en días (`fecha2 - fecha1`) entre dos fechas ISO." },
 };
 
 const KEYWORDS = {
@@ -226,6 +232,7 @@ function contextAt(text, line, col) {
     return { kind: "none", model: cur };
   }
   if (/:\s*ref\s+[A-Za-z_]*$/.test(prefix)) return { kind: "ref", model: cur };
+  if (/\bon_delete\s+[A-Za-z_]*$/.test(prefix)) return { kind: "ondeletemode", model: cur };
   const comp = /^\s*[A-Za-z_]\w*\s*:\s*(?:int|integer|decimal|float|number|text|string|bool|boolean)\s*=(?!=)/.exec(prefix);
   if (comp) return { kind: "expr", model: cur, limitLine: line };                      // solo campos declarados antes
   const ck = prefix.lastIndexOf("check");
@@ -258,7 +265,7 @@ function exprItems(ctx) {
   const items = [];
   const fields = ctx.model ? ctx.model.fields.filter((f) => f.line < ctx.limitLine || ctx.limitLine === Infinity) : [];
   for (const f of fields) items.push(item(f.name, "field", f.type + (f.computed ? " (calculado)" : ""), ""));
-  for (const [n, f] of Object.entries(FUNCTIONS)) items.push(item(n, "function", f.sig, f.doc, n === "today" ? "today()" : `${n}($0)`));
+  for (const [n, f] of Object.entries(FUNCTIONS)) items.push(item(n, "function", f.sig, f.doc, (n === "today" || n === "now") ? `${n}()` : `${n}($0)`));
   for (const k of ["and", "or", "not", "true", "false", "null"]) items.push(item(k, "keyword", "", KEYWORDS[k]));
   if (ctx.limitLine === Infinity) items.push(item("message", "keyword", "", KEYWORDS.message, 'message "$0"'));
   return items;
@@ -268,6 +275,12 @@ function exprItems(ctx) {
 function completions(text, line, col) {
   const ctx = contextAt(text, line, col);
   switch (ctx.kind) {
+    case "ondeletemode":
+      return [
+        item("cascade", "value", "on_delete", "Borra en cascada los registros hijos."),
+        item("set_null", "value", "on_delete", "Pone la referencia en null (no compatible con required)."),
+        item("restrict", "value", "on_delete", "Impide borrar si existen registros dependientes (por defecto)."),
+      ];
     case "accessaction":
       return ["read", "create", "update", "delete", "enter"].map((a) => item(a, "keyword", "permiso", a === "enter" ? KEYWORDS.enter : "Quién puede " + { read: "leer (listar, ver, exportar CSV)", create: "crear (incluye importar CSV)", update: "actualizar (y hacer transiciones de un flow)", delete: "borrar" }[a] + ".", a === "enter" ? "enter ${1:estado} ${2:rol}" : a + " ${1:rol}"));
     case "accessrole":

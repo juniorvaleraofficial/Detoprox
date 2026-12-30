@@ -121,7 +121,7 @@
     },
     "annotation": {
       "name": "storage.modifier.detoprox",
-      "match": "\\b(required|unique|default|minlen|maxlen|min|max)\\b"
+      "match": "\\b(required|unique|default|minlen|maxlen|min|max|on_delete|cascade|set_null|restrict)\\b"
     },
     "string": {
       "name": "string.quoted.double.detoprox",
@@ -164,7 +164,7 @@
     },
     "function": {
       "name": "support.function.detoprox",
-      "match": "\\b(len|lower|upper|contains|startswith|abs|round|if|today)\\b(?=\\s*\\()"
+      "match": "\\b(len|lower|upper|trim|contains|startswith|endswith|abs|round|if|coalesce|today|now|days_between)\\b(?=\\s*\\()"
     },
     "flow": {
       "patterns": [

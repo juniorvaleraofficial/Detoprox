@@ -311,8 +311,24 @@ ok("robustez: ninguna posición del cursor de los ejemplos (ni texto truncado) p
 });
 ok("snippets nuevos (check, campo con regla, calculado) y comando de vista previa declarados", () => {
   const sn = readJson("snippets/dpx.code-snippets.json");
-  for (const k of ["Regla del modelo (check)", "Regla en un campo", "Campo calculado"]) assert(sn[k], k);
-  assert(readJson("package.json").contributes.commands.some((c) => c.command === "detoprox.preview"));
+  for (const k of ["Regla del modelo (check)", "Regla en un campo", "Campo calculado", "Relación con on_delete"]) assert(sn[k], k);
+  const cmds = readJson("package.json").contributes.commands.map((c) => c.command);
+  assert(cmds.includes("detoprox.preview") && cmds.includes("detoprox.studio"));
+  assert.strictEqual(readJson("package.json").version, "1.0.0");
+});
+ok("on_delete: autocompletado de modos y solo ofrecido en campos ref", () => {
+  const t = "model A { x: text }\nmodel B {\n  a: ref A on_delete \n  n: int \n}\n";
+  assert.deepStrictEqual(LS.completions(t, 2, 21).map((x) => x.label), ["cascade", "set_null", "restrict"]);
+  const refAnns = LS.completions("model A { x: text }\nmodel B {\n  a: ref A \n}\n", 2, 11).map((x) => x.label);
+  const intAnns = LS.completions("model B {\n  n: int \n}\n", 1, 9).map((x) => x.label);
+  assert(refAnns.includes("on_delete") && !intAnns.includes("on_delete"));
+});
+ok("funciones v0.11: autocompletado, hover y gramática", () => {
+  const fns = LS.completions("model A {\n  d1: date\n  d2: date\n  n: int = \n}\n", 3, 11).map((x) => x.label);
+  for (const fn of ["trim", "endswith", "coalesce", "now", "days_between"]) assert(fns.includes(fn), fn);
+  assert(LS.hoverAt("model A {\n  n: int = days_between(\"a\", \"b\")\n}\n", 1, 13).markdown.includes("days_between"));
+  const fre = new RegExp(g.repository.function.match, "g");
+  assert.deepStrictEqual([..."trim(a) + endswith(a,b) + coalesce(a,b) + now() + days_between(a,b)".matchAll(fre)].map((m) => m[1]), ["trim", "endswith", "coalesce", "now", "days_between"]);
 });
 
 (async () => {

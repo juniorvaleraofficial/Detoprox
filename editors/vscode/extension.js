@@ -76,6 +76,18 @@ function activate(context) {
         t.sendText(JSON.stringify(cfg.get("path", "dpx")) + " run " + JSON.stringify(ed.document.fileName) + " --port " + Number(cfg.get("port", 3000)));
       });
     }),
+    vscode.commands.registerCommand("detoprox.studio", () => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed || ed.document.languageId !== "detoprox") return vscode.window.showInformationMessage("Abre un archivo .dpx primero.");
+      ed.document.save().then(() => {
+        const cfg = vscode.workspace.getConfiguration("detoprox");
+        const port = Number(cfg.get("port", 3000));
+        const t = vscode.window.createTerminal("Detoprox Studio");
+        t.show();
+        t.sendText(JSON.stringify(cfg.get("path", "dpx")) + " studio " + JSON.stringify(ed.document.fileName) + " --port " + port);
+        setTimeout(() => vscode.env.openExternal(vscode.Uri.parse("http://localhost:" + port + "/studio")), 800);
+      });
+    }),
     vscode.commands.registerCommand("detoprox.openPanel", () => {
       const port = Number(vscode.workspace.getConfiguration("detoprox").get("port", 3000));
       vscode.env.openExternal(vscode.Uri.parse("http://localhost:" + port));

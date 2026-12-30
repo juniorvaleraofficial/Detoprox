@@ -4,6 +4,7 @@
 #include <string>
 
 #include "../src/dtp.hpp"
+#include "../src/fmt.hpp"
 #include "../src/json.hpp"
 #include "../src/sha256.hpp"
 
@@ -335,6 +336,17 @@ int main() {
   }
   CHECK(parseFails("model P {\n  x: text\n  y: int = coalesce(x, 1)\n}", 3, 24, "mismo tipo"));
   CHECK(parseFails("model P {\n  x: int\n  y: int = days_between(x, \"2026-01-01\")\n}", 3, 25, "days_between() necesita"));
+
+  // ---- v0.12: formateador canónico formatDpx (round-trip e idempotencia)
+  {
+    std::string raw = "# Header\nroles a, b\nmodel Uno {\n  nom: text required\n  n: int min(0) max(10) check n >= 0 message \"ok\"\n}\nmodel Dos {\n  uno: ref Uno required on_delete cascade\n  est: enum(\"en curso\", \"hecho\") default \"en curso\"\n  flow est {\n    \"en curso\" -> hecho\n  }\n  access {\n    read any\n    create a, b\n    enter hecho b\n  }\n}\n";
+    App a1 = parse(raw, "f.dpx");
+    std::string f1 = dpx::formatDpx(a1, raw);
+    App a2 = parse(f1, "f.dpx");
+    std::string f2 = dpx::formatDpx(a2, f1);
+    CHECK(f1 == f2);
+    CHECK(f1.find("# Header") == 0 && f1.find("on_delete cascade") != std::string::npos && f1.find("\"en curso\"") != std::string::npos);
+  }
 
   std::printf("%d/%d comprobaciones OK\n", total - fails, total);
   return fails ? 1 : 0;

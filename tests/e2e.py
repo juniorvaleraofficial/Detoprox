@@ -798,7 +798,149 @@ model Pago {
     conn.request("GET", "/api/habitaciones")
     resp = conn.getresponse(); resp.read(); conn.close()
     check("HTTP reason phrase para 401 es Unauthorized", resp.status == 401 and resp.reason == "Unauthorized", f"{resp.status} {resp.reason}")
-    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir): shutil.rmtree(d_, ignore_errors=True)
+    # =================== v0.12: fmt, lsp, studio y ask ===================
+    print("-- v0.12: fmt, lsp, studio y ask")
+    v12dir = tempfile.mkdtemp()
+    messy = os.path.join(v12dir, "messy.dpx")
+    open(messy, "w", encoding="utf-8").write('# Comentario inicial\nmodel Cliente{nombre:text required}\nmodel Pedido{cliente:ref Cliente required on_delete cascade estado:enum("nuevo","en curso") default "nuevo" flow estado{nuevo->"en curso"}}\n')
+    r = cli("fmt", messy, "--check")
+    check("dpx fmt --check detecta archivo sin formatear", r.returncode == 1)
+    r = cli("fmt", messy, "--write")
+    check("dpx fmt --write formatea y valida round-trip", r.returncode == 0, r.stderr)
+    r = cli("fmt", messy, "--check")
+    check("dpx fmt es idempotente (--check devuelve 0 tras formatear)", r.returncode == 0, r.stderr)
+    fmt_txt = open(messy, encoding="utf-8").read()
+    check("dpx fmt conserva comentarios iniciales y on_delete cascade", "# Comentario inicial" in fmt_txt and "on_delete cascade" in fmt_txt and '"en curso"' in fmt_txt, fmt_txt)
+    r = cli("check", messy)
+    check("archivo formateado pasa dpx check", r.returncode == 0, r.stderr)
+    # LSP stdio JSON-RPC 2.0
+    def lsp_frame(obj):
+        b = json.dumps(obj).encode("utf-8")
+        return f"Content-Length: {len(b)}\r\n\r\n".encode("ascii") + b
+    def read_lsp(raw_bytes):
+        msgs = []; i = 0
+        while i < len(raw_bytes):
+            end = raw_bytes.find(b"\r\n\r\n", i)
+            if end < 0: break
+            hdr = raw_bytes[i:end].decode("ascii")
+            cl = int(re.search(r"Content-Length:\s*(\d+)", hdr, re.I).group(1))
+            body = raw_bytes[end+4:end+4+cl]
+            msgs.append(json.loads(body.decode("utf-8")))
+            i = end + 4 + cl
+        return msgs
+    lsp_doc = "model Cliente {\n  nombre: text\n}\nmodel Pedido {\n  cliente: ref Cliente\n}\n"
+    lsp_bad = "model Mal {\n  x: txt\n}\n"
+    lsp_in = b"".join([
+        lsp_frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        lsp_frame({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        lsp_frame({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///a.dpx", "languageId": "detoprox", "version": 1, "text": lsp_bad}}}),
+        lsp_frame({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///a.dpx", "version": 2}, "contentChanges": [{"text": lsp_doc}]}}),
+        lsp_frame({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///a.dpx"}, "position": {"line": 4, "character": 12}}}),
+        lsp_frame({"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///a.dpx"}, "position": {"line": 4, "character": 16}}}),
+        lsp_frame({"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file:///a.dpx"}, "position": {"line": 4, "character": 15}}}),
+        lsp_frame({"jsonrpc": "2.0", "id": 5, "method": "textDocument/formatting", "params": {"textDocument": {"uri": "file:///a.dpx"}}}),
+        lsp_frame({"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": {}}),
+        lsp_frame({"jsonrpc": "2.0", "method": "exit", "params": {}}),
+    ])
+    lr = subprocess.run([DPX, "lsp"], input=lsp_in, capture_output=True, timeout=10)
+    lmsgs = read_lsp(lr.stdout)
+    check("dpx lsp exit limpio (código 0)", lr.returncode == 0, lr.stderr.decode(errors="ignore"))
+    init_r = [m for m in lmsgs if m.get("id") == 1][0]
+    diags_r = [m for m in lmsgs if m.get("method") == "textDocument/publishDiagnostics"]
+    hover_r = [m for m in lmsgs if m.get("id") == 2][0]
+    def_r = [m for m in lmsgs if m.get("id") == 3][0]
+    comp_r = [m for m in lmsgs if m.get("id") == 4][0]
+    fmt_r = [m for m in lmsgs if m.get("id") == 5][0]
+    check("LSP initialize reporta capacidades", init_r["result"]["capabilities"]["definitionProvider"] is True and init_r["result"]["capabilities"]["documentFormattingProvider"] is True)
+    check("LSP publica diagnóstico para error y lo limpia al corregir", len(diags_r) >= 2 and len(diags_r[0]["params"]["diagnostics"]) == 1 and "text" in diags_r[0]["params"]["diagnostics"][0]["message"] and len(diags_r[1]["params"]["diagnostics"]) == 0, str(diags_r))
+    check("LSP hover explica 'ref'", hover_r["result"] and "ref Modelo" in hover_r["result"]["contents"]["value"], str(hover_r))
+    check("LSP definition salta a 'model Cliente'", def_r["result"] and def_r["result"]["range"]["start"]["line"] == 0, str(def_r))
+    check("LSP completion sugiere Cliente tras 'ref '", any(it["label"] == "Cliente" for it in comp_r["result"]), str(comp_r))
+    check("LSP formatting devuelve TextEdit válido", len(fmt_r["result"]) == 1 and "app App" in fmt_r["result"][0]["newText"], str(fmt_r))
+    # Studio deshabilitado por defecto en `dpx run`
+    c_off, _, _ = req("GET", "/studio")
+    check("Studio devuelve 404 en modo normal (sin --studio)", c_off == 404)
+    # Studio habilitado con protección CSRF y admin auth
+    st12 = os.path.join(v12dir, "st.dpx")
+    shutil.copy(messy, st12)
+    proc_st, BASE, PORT = start(st12, "--studio")
+    # Reemplazar proceso con --studio explícito (start usa `dpx run`)
+    proc_st.terminate(); proc_st.wait(3)
+    s_ = socket.socket(); s_.bind(("127.0.0.1", 0)); P_ST = s_.getsockname()[1]; s_.close()
+    BASE = f"http://127.0.0.1:{P_ST}"
+    proc_st = subprocess.Popen([DPX, "studio", st12, "--port", str(P_ST), "--db", os.path.join(v12dir, "st.db")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    extra.append(proc_st)
+    for _ in range(50):
+        try: urllib.request.urlopen(BASE + "/health", timeout=1); break
+        except Exception: time.sleep(0.1)
+    c, st_html, _ = req("GET", "/studio")
+    check("dpx studio sirve /studio HTML", c == 200 and "Detoprox Studio" in st_html)
+    c, _, _ = req("GET", "/_studio/source")
+    check("Studio CSRF: sin cabecera X-DPX-Studio devuelve 403", c == 403)
+    SH = {"X-DPX-Studio": "1"}
+    c, sj, _ = req("GET", "/_studio/source", headers=SH)
+    check("Studio /_studio/source lee el .dpx", c == 200 and "model Cliente" in sj["source"], str(sj))
+    c, chk_ok, _ = req("POST", "/_studio/check", {"source": "model A { x: txt }"}, headers=SH)
+    check("Studio /_studio/check detecta error y sugerencia", c == 200 and chk_ok["ok"] is False and chk_ok["diagnostics"][0]["suggestion"] == "text", str(chk_ok))
+    c, fj, _ = req("POST", "/_studio/fmt", {"source": "model A{x:text}"}, headers=SH)
+    check("Studio /_studio/fmt formatea código", c == 200 and "model A {" in fj["source"], str(fj))
+    v_before = req("GET", "/_status")[1]["version"]
+    new_src = sj["source"] + "\nmodel Nota {\n  texto: text required\n}\n"
+    c, sv, _ = req("POST", "/_studio/save", {"source": new_src}, headers=SH)
+    check("Studio /_studio/save guarda y recarga en vivo", c == 200 and sv["version"] > v_before, str(sv))
+    c, sc_new, _ = req("GET", "/_schema")
+    check("modelo guardado desde Studio aparece activo en /_schema", any(m["name"] == "Nota" for m in sc_new["models"]))
+    # Studio con autenticación exige admin
+    st_auth = os.path.join(v12dir, "sta.dpx")
+    open(st_auth, "w", encoding="utf-8").write("roles lector\nmodel Item {\n  nombre: text\n  access {\n    read any\n  }\n}\n")
+    r_ua = cli("users", "add", "lec", st_auth, "--role", "lector", "--db", os.path.join(v12dir, "sta.db"))
+    m_lt = re.search(r"([0-9a-f]{64})", r_ua.stdout)
+    LEC_TOK = m_lt.group(1)
+    ADM_TOK = "fedcba9876543210fedcba9876543210"
+    s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); P_STA = s2.getsockname()[1]; s2.close()
+    BASE = f"http://127.0.0.1:{P_STA}"
+    proc_sta = subprocess.Popen([DPX, "studio", st_auth, "--port", str(P_STA), "--db", os.path.join(v12dir, "sta.db"), "--token", ADM_TOK], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    extra.append(proc_sta)
+    for _ in range(50):
+        try: urllib.request.urlopen(BASE + "/health", timeout=1); break
+        except Exception: time.sleep(0.1)
+    c, _, _ = req("GET", "/_studio/source", headers=SH)
+    check("Studio con auth sin token → 401", c == 401)
+    c, _, _ = req("GET", "/_studio/source", headers={**SH, "Authorization": "Bearer " + LEC_TOK})
+    check("Studio con rol no-admin → 403", c == 403)
+    c, _, _ = req("GET", "/_studio/source", headers={**SH, "Authorization": "Bearer " + ADM_TOK})
+    check("Studio con admin → 200", c == 200)
+    # dpx ask sin clave devuelve código 2; con servidor mock OpenAI-compatible autocorrige intento 1 → 2
+    env_nokey = dict(os.environ); env_nokey.pop("DPX_AI_KEY", None); env_nokey.pop("DPX_AI_URL", None)
+    r_nk = subprocess.run([DPX, "ask", "app de tareas"], capture_output=True, text=True, env=env_nokey)
+    check("dpx ask sin DPX_AI_KEY sale con código 2 y explica dpx prompt", r_nk.returncode == 2 and "DPX_AI_KEY" in r_nk.stderr and "dpx prompt" in r_nk.stderr, r_nk.stderr)
+    import http.server, threading
+    mock_calls = []
+    class MockAI(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(ln).decode("utf-8"))
+            mock_calls.append(body)
+            if len(mock_calls) == 1:
+                reply_txt = "```dpx\nmodel Tarea {\n  titulo: txt\n}\n```"
+            else:
+                reply_txt = "```dpx\napp MockTareas\ndb \"mock.db\"\nmodel Tarea {\n  titulo: text required\n}\n```"
+            out = json.dumps({"choices": [{"message": {"content": reply_txt}}]}).encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+    msrv = http.server.HTTPServer(("127.0.0.1", 0), MockAI)
+    mport = msrv.server_address[1]
+    mt = threading.Thread(target=msrv.serve_forever, daemon=True); mt.start()
+    try:
+        env_ai = dict(os.environ); env_ai["DPX_AI_URL"] = f"http://127.0.0.1:{mport}/v1/chat/completions"; env_ai["DPX_AI_KEY"] = "test-key"
+        ask_out = os.path.join(v12dir, "gen.dpx")
+        r_ai = subprocess.run([DPX, "ask", "lista de tareas", "-o", ask_out], capture_output=True, text=True, env=env_ai)
+        check("dpx ask autocorrige error de parseo del intento 1 al 2", r_ai.returncode == 0 and len(mock_calls) == 2 and os.path.exists(ask_out) and "2 intento(s)" in r_ai.stderr, r_ai.stderr)
+        check("dpx ask envía el error exacto de Detoprox al reintentar", any("¿quisiste decir 'text'?" in m["content"] for m in mock_calls[1]["messages"]), str(mock_calls[1]["messages"]))
+        check("archivo generado por dpx ask pasa dpx check", cli("check", ask_out).returncode == 0)
+    finally:
+        msrv.shutdown(); msrv.server_close()
+    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (hdir, d2, d3): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (rdir, adir, fdir): shutil.rmtree(d_, ignore_errors=True)
     shutil.rmtree(tdir, ignore_errors=True)

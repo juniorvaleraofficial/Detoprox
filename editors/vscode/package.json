@@ -2,7 +2,7 @@
   "name": "detoprox",
   "displayName": "Detoprox",
   "description": "Resaltado, autocompletado, ayuda, fragmentos y errores en vivo para archivos .dpx de Detoprox (where ideas become systems).",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "publisher": "detoprox",
   "license": "MIT",
   "repository": {
@@ -51,6 +51,10 @@
       {
         "command": "detoprox.run",
         "title": "Detoprox: Ejecutar este archivo (dpx run)"
+      },
+      {
+        "command": "detoprox.studio",
+        "title": "Detoprox: Abrir Detoprox Studio (dpx studio)"
       },
       {
         "command": "detoprox.openPanel",

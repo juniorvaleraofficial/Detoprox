@@ -125,5 +125,10 @@
     "prefix": "no_overlap",
     "body": "no_overlap ${1:entrada}, ${2:salida} per ${3:habitacion} ignoring ${4:estado} ${5:cancelada} message \"${6:ya está ocupado en esas fechas}\"",
     "description": "Rangos que no pueden solaparse"
+  },
+  "Relación con on_delete": {
+    "prefix": "refcascade",
+    "body": "${1:padre}: ref ${2:Modelo} required on_delete ${3|cascade,set_null,restrict|}",
+    "description": "Relación con política de borrado transaccional"
   }
 }
