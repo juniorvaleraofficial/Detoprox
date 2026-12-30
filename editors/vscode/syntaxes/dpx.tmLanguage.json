@@ -1,0 +1,259 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Detoprox",
+  "scopeName": "source.detoprox",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#declaration"
+    },
+    {
+      "include": "#field"
+    },
+    {
+      "include": "#ref"
+    },
+    {
+      "include": "#type"
+    },
+    {
+      "include": "#access"
+    },
+    {
+      "include": "#flow"
+    },
+    {
+      "include": "#rule"
+    },
+    {
+      "include": "#annotation"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#boolean"
+    },
+    {
+      "include": "#operator"
+    },
+    {
+      "include": "#function"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.detoprox",
+          "match": "#.*$"
+        },
+        {
+          "name": "comment.line.double-slash.detoprox",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(model)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.model.detoprox"
+            },
+            "2": {
+              "name": "entity.name.type.class.detoprox"
+            }
+          }
+        },
+        {
+          "match": "\\b(app)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.app.detoprox"
+            },
+            "2": {
+              "name": "entity.name.namespace.detoprox"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(db)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.db.detoprox"
+            }
+          }
+        }
+      ]
+    },
+    "field": {
+      "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?=:)",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.detoprox"
+        }
+      }
+    },
+    "ref": {
+      "match": "\\b(ref)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.ref.detoprox"
+        },
+        "2": {
+          "name": "entity.name.type.class.detoprox"
+        }
+      }
+    },
+    "type": {
+      "name": "storage.type.detoprox",
+      "match": "\\b(int|integer|text|string|decimal|float|number|bool|boolean|date|datetime|enum)\\b"
+    },
+    "annotation": {
+      "name": "storage.modifier.detoprox",
+      "match": "\\b(required|unique|default|minlen|maxlen|min|max|on_delete|cascade|set_null|restrict)\\b"
+    },
+    "string": {
+      "name": "string.quoted.double.detoprox",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.detoprox",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "number": {
+      "name": "constant.numeric.detoprox",
+      "match": "-?\\b[0-9]+(\\.[0-9]+)?\\b"
+    },
+    "boolean": {
+      "name": "constant.language.boolean.detoprox",
+      "match": "\\b(true|false)\\b"
+    },
+    "punctuation": {
+      "name": "punctuation.separator.detoprox",
+      "match": "[{}():,]"
+    },
+    "rule": {
+      "name": "keyword.control.rule.detoprox",
+      "match": "\\b(check|message)\\b"
+    },
+    "operator": {
+      "patterns": [
+        {
+          "name": "keyword.operator.word.detoprox",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "keyword.operator.detoprox",
+          "match": "->|==|!=|<=|>=|<|>|\\+|-|\\*|/|%|="
+        }
+      ]
+    },
+    "function": {
+      "name": "support.function.detoprox",
+      "match": "\\b(len|lower|upper|trim|contains|startswith|endswith|abs|round|if|coalesce|today|now|days_between)\\b(?=\\s*\\()"
+    },
+    "flow": {
+      "patterns": [
+        {
+          "match": "\\b(flow)\\b(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\{)",
+          "name": "keyword.control.flow.detoprox"
+        },
+        {
+          "match": "^\\s*(on)\\s+(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)\\s+(set)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.flow.detoprox"
+            },
+            "2": {
+              "name": "constant.other.state.detoprox"
+            },
+            "3": {
+              "name": "keyword.control.flow.detoprox"
+            }
+          }
+        }
+      ]
+    },
+    "access": {
+      "patterns": [
+        {
+          "begin": "^\\s*(access)\\s*\\{",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.access.detoprox"
+            }
+          },
+          "end": "\\}",
+          "patterns": [
+            {
+              "include": "#comment"
+            },
+            {
+              "match": "\\b(read|create|update|delete|enter)\\b",
+              "name": "keyword.control.access.detoprox"
+            },
+            {
+              "match": "\\b(any|admin)\\b",
+              "name": "constant.language.role.detoprox"
+            },
+            {
+              "include": "#string"
+            },
+            {
+              "match": "[A-Za-z_][A-Za-z0-9_]*",
+              "name": "entity.name.role.detoprox"
+            }
+          ]
+        },
+        {
+          "match": "^\\s*(roles)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.declaration.detoprox"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(unique)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "keyword.control.rule.detoprox"
+            }
+          }
+        },
+        {
+          "begin": "^\\s*(no_overlap)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.rule.detoprox"
+            }
+          },
+          "end": "$",
+          "patterns": [
+            {
+              "match": "\\b(per|ignoring|message)\\b",
+              "name": "keyword.control.rule.detoprox"
+            },
+            {
+              "include": "#string"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

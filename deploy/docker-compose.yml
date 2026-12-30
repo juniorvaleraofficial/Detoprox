@@ -1,0 +1,35 @@
+services:
+  detoprox:
+    build: ..
+    container_name: detoprox
+    restart: unless-stopped
+    command: ["run", "/data/app.dpx", "--host", "0.0.0.0", "--port", "3000", "--backup-every", "24", "--backup-keep", "14", "--trust-proxy"]
+    environment:
+      DPX_TOKEN: "${DPX_TOKEN:-}"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/data
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: detoprox-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - detoprox
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,134 @@
+{
+  "App completa": {
+    "prefix": "app",
+    "body": [
+      "app ${1:MiApp}",
+      "db \"${2:datos}.db\"",
+      "",
+      "model ${3:Elemento} {",
+      "  nombre: text required",
+      "  $0",
+      "}"
+    ],
+    "description": "Esqueleto de una app Detoprox"
+  },
+  "Modelo": {
+    "prefix": "model",
+    "body": [
+      "model ${1:Nombre} {",
+      "  ${2:campo}: ${3|text,int,decimal,bool,date,datetime|}",
+      "  $0",
+      "}"
+    ],
+    "description": "Nuevo modelo"
+  },
+  "Campo de texto": {
+    "prefix": "text",
+    "body": "${1:campo}: text${2: required}",
+    "description": "Campo de texto"
+  },
+  "Campo entero": {
+    "prefix": "int",
+    "body": "${1:campo}: int default ${2:0} min(${3:0})",
+    "description": "Campo entero con rango"
+  },
+  "Campo decimal": {
+    "prefix": "decimal",
+    "body": "${1:precio}: decimal required min(0)",
+    "description": "Campo decimal"
+  },
+  "Campo sí/no": {
+    "prefix": "bool",
+    "body": "${1:activo}: bool default ${2|true,false|}",
+    "description": "Campo booleano"
+  },
+  "Campo fecha": {
+    "prefix": "date",
+    "body": "${1:fecha}: date",
+    "description": "Fecha AAAA-MM-DD"
+  },
+  "Campo fecha y hora": {
+    "prefix": "datetime",
+    "body": "${1:entrega}: datetime",
+    "description": "Fecha y hora ISO 8601"
+  },
+  "Campo enum": {
+    "prefix": "enum",
+    "body": "${1:estado}: enum(\"${2:nuevo}\", \"${3:hecho}\") default \"${2:nuevo}\"",
+    "description": "Lista cerrada de valores"
+  },
+  "Relación": {
+    "prefix": "ref",
+    "body": "${1:cliente}: ref ${2:Cliente} required",
+    "description": "Referencia a otro modelo"
+  },
+  "Regla del modelo (check)": {
+    "prefix": "check",
+    "body": [
+      "check ${1:fin > inicio} message \"${2:la salida debe ser posterior a la entrada}\""
+    ],
+    "description": "Regla de validación del modelo"
+  },
+  "Regla en un campo": {
+    "prefix": "checkfield",
+    "body": [
+      "${1:fin}: ${2:date} required check ${1:fin} > ${3:inicio} message \"${4:mensaje}\""
+    ],
+    "description": "Campo con regla de validación"
+  },
+  "Campo calculado": {
+    "prefix": "calc",
+    "body": [
+      "${1:total}: ${2|decimal,int,text,bool|} = ${3:precio * cantidad}"
+    ],
+    "description": "Campo calculado (no se guarda)"
+  },
+  "Flujo de estados": {
+    "prefix": "flow",
+    "body": [
+      "flow ${1:estado} {",
+      "  ${2:nuevo} -> ${3:pagado}, ${4:cancelado}",
+      "  ${3:pagado} -> ${5:enviado}",
+      "  on ${3:pagado} set ${6:pagado_en} = today()",
+      "}"
+    ],
+    "description": "Flujo de estados con transiciones y una acción automática"
+  },
+  "Acción al entrar en un estado": {
+    "prefix": "on",
+    "body": "on ${1:estado} set ${2:campo} = ${3:today()}",
+    "description": "Dentro de un flow: asigna un campo al entrar en un estado"
+  },
+  "Roles": {
+    "prefix": "roles",
+    "body": "roles ${1:recepcion}, ${2:gerente}",
+    "description": "Declara los roles de la app (admin existe siempre)"
+  },
+  "Permisos (access)": {
+    "prefix": "access",
+    "body": [
+      "access {",
+      "  read   any",
+      "  create ${1:rol}",
+      "  update ${1:rol}",
+      "  delete ${2:gerente}",
+      "}"
+    ],
+    "description": "Permisos del modelo por rol"
+  },
+  "Único compuesto": {
+    "prefix": "uniqueset",
+    "body": "unique (${1:campo1}, ${2:campo2})",
+    "description": "Combinación de campos que no puede repetirse"
+  },
+  "Sin solapes": {
+    "prefix": "no_overlap",
+    "body": "no_overlap ${1:entrada}, ${2:salida} per ${3:habitacion} ignoring ${4:estado} ${5:cancelada} message \"${6:ya está ocupado en esas fechas}\"",
+    "description": "Rangos que no pueden solaparse"
+  },
+  "Relación con on_delete": {
+    "prefix": "refcascade",
+    "body": "${1:padre}: ref ${2:Modelo} required on_delete ${3|cascade,set_null,restrict|}",
+    "description": "Relación con política de borrado transaccional"
+  }
+}

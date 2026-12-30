@@ -1,0 +1,62 @@
+# Hotel: habitaciones, reservas y limpieza, con roles y permisos.
+#
+#   dpx users add ana --role recepcion examples/hotel.dpx     (muestra su token una sola vez)
+#   dpx run examples/hotel.dpx
+app Hotel
+db "hotel.db"
+
+roles recepcion, limpieza, gerente      # además de "admin", que siempre puede todo
+
+model Habitacion {
+  numero: text required unique
+  piso:   int
+  tarifa: decimal required min(0)
+
+  access {
+    read   any                          # cualquier usuario con sesión
+    create gerente
+    update gerente
+    delete gerente
+  }
+}
+
+model Reserva {
+  habitacion: ref Habitacion required
+  huesped:    text required minlen(2)
+  entrada:    date required
+  salida:     date required check salida > entrada message "la salida debe ser posterior a la entrada"
+  estado:     enum("reservada", "en casa", "finalizada", "cancelada") default "reservada"
+
+  flow estado {
+    reservada -> "en casa", cancelada
+    "en casa" -> finalizada
+  }
+
+  # Una habitación no puede tener dos reservas que se solapen (salida y entrada el mismo día sí se permiten).
+  # Las canceladas no cuentan: liberan la habitación.
+  no_overlap entrada, salida per habitacion ignoring estado cancelada message "la habitación ya está reservada en esas fechas"
+
+  access {
+    read   any
+    create recepcion, gerente
+    update recepcion, gerente
+    delete gerente
+    enter  cancelada gerente            # solo el gerente puede cancelar
+  }
+}
+
+model Limpieza {
+  habitacion: ref Habitacion required
+  fecha:      date required
+  tarea:      text required
+  hecha:      bool default false
+
+  unique (habitacion, fecha, tarea)     # la misma tarea no se repite el mismo día en la misma habitación
+
+  access {
+    read   any
+    create limpieza, gerente
+    update limpieza, gerente
+    delete gerente
+  }
+}

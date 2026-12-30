@@ -1,0 +1,21 @@
+[Unit]
+Description=Detoprox API and Web Panel
+After=network.target
+
+[Service]
+Type=simple
+User=detoprox
+Group=detoprox
+WorkingDirectory=/var/lib/detoprox
+EnvironmentFile=-/etc/detoprox.env
+ExecStart=/usr/local/bin/dpx run /var/lib/detoprox/app.dpx --host 127.0.0.1 --port 3000 --backup-every 24 --backup-keep 14 --trust-proxy
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/detoprox
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# Inventario — control de productos y proveedores.
+# Ejecuta:  dpx run examples/inventario.dpx
+app Inventario
+db "inventario.db"
+
+model Producto {
+  nombre: text required minlen(2) maxlen(80)
+  sku:    text unique
+  precio: decimal required min(0)
+  stock:  int default 0 min(0)
+  activo: bool default true
+}
+
+model Proveedor {
+  nombre:   text required
+  telefono: text
+  email:    text unique
+}

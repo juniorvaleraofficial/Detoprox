@@ -1,0 +1,70 @@
+# Facturación PYME y CRM: clientes, facturas y líneas de detalle con borrado en cascada, impuestos y roles.
+#
+#   dpx users add vta examples/facturacion.dpx --role ventas --password
+#   dpx users add con examples/facturacion.dpx --role contabilidad --password
+#   dpx users add ger examples/facturacion.dpx --role gerencia --password
+#   dpx studio examples/facturacion.dpx --backup-every 24
+app Facturacion
+db "facturacion.db"
+
+roles ventas, contabilidad, gerencia
+
+model Cliente {
+  nombre:    text required minlen(2)
+  rnc:       text unique
+  email:     text unique
+  telefono:  text
+  activo:    bool default true
+  etiqueta:  text = trim(coalesce(rnc, "Consumidor final"))
+
+  access {
+    read   any
+    create ventas, gerencia
+    update ventas, gerencia
+    delete gerencia
+  }
+}
+
+model Factura {
+  cliente:     ref Cliente required on_delete restrict
+  numero:      text required unique
+  emitida:     date required
+  vence:       date required check vence >= emitida message "el vencimiento no puede ser anterior a la emisión"
+  plazo_dias:  int = days_between(emitida, vence)
+  subtotal:    decimal required min(0)
+  impuesto_pct: decimal default 18 min(0) max(30)
+  impuesto:    decimal = round(subtotal * impuesto_pct / 100, 2)
+  total:       decimal = round(subtotal + impuesto, 2)
+  estado:      enum("borrador", "emitida", "pagada", "anulada") default "borrador"
+  pagada_en:   date
+
+  flow estado {
+    borrador -> emitida, anulada
+    emitida  -> pagada, anulada
+    on pagada set pagada_en = today()
+  }
+
+  access {
+    read   any
+    create ventas, contabilidad, gerencia
+    update ventas, contabilidad, gerencia
+    delete gerencia
+    enter  pagada  contabilidad, gerencia
+    enter  anulada gerencia
+  }
+}
+
+model Linea {
+  factura:     ref Factura required on_delete cascade
+  descripcion: text required minlen(2)
+  cantidad:    int default 1 min(1)
+  precio:      decimal required min(0)
+  importe:     decimal = round(cantidad * precio, 2)
+
+  access {
+    read   any
+    create ventas, contabilidad, gerencia
+    update ventas, contabilidad, gerencia
+    delete ventas, gerencia
+  }
+}

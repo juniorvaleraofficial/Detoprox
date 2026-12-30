@@ -1,0 +1,89 @@
+{
+  "name": "detoprox",
+  "displayName": "Detoprox",
+  "description": "Resaltado, autocompletado, ayuda, fragmentos y errores en vivo para archivos .dpx de Detoprox (where ideas become systems).",
+  "version": "1.0.0",
+  "publisher": "detoprox",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/detoprox/Detoprox"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "activationEvents": [],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "detoprox",
+        "aliases": [
+          "Detoprox",
+          "dpx"
+        ],
+        "extensions": [
+          ".dpx",
+          ".dtp"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "detoprox",
+        "scopeName": "source.detoprox",
+        "path": "./syntaxes/dpx.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "detoprox",
+        "path": "./snippets/dpx.code-snippets.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "detoprox.run",
+        "title": "Detoprox: Ejecutar este archivo (dpx run)"
+      },
+      {
+        "command": "detoprox.studio",
+        "title": "Detoprox: Abrir Detoprox Studio (dpx studio)"
+      },
+      {
+        "command": "detoprox.openPanel",
+        "title": "Detoprox: Abrir el panel en el navegador"
+      },
+      {
+        "command": "detoprox.preview",
+        "title": "Detoprox: Vista previa del panel (junto al editor)"
+      }
+    ],
+    "configuration": {
+      "title": "Detoprox",
+      "properties": {
+        "detoprox.path": {
+          "type": "string",
+          "default": "dpx",
+          "description": "Ruta del ejecutable dpx."
+        },
+        "detoprox.port": {
+          "type": "number",
+          "default": 3000,
+          "description": "Puerto para 'Ejecutar este archivo'."
+        },
+        "detoprox.checkOnType": {
+          "type": "boolean",
+          "default": true,
+          "description": "Validar mientras escribes (usa el texto sin guardar)."
+        }
+      }
+    }
+  }
+}

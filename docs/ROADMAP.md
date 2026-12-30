@@ -1,0 +1,21 @@
+# Hoja de ruta de Detoprox
+
+## Hitos completados
+
+| Versión | Tema | Estado |
+|---|---|---|
+| **0.5.x – 0.8** | Núcleo CRUD, relaciones `ref`, `date`/`datetime`/`enum`, CSV, expresiones, `check`, calculados, flujos `flow` | ✅ |
+| **0.9** | Usuarios con rol, `access` (`read`, `create`, `update`, `delete`, `enter`), `unique(...)`, `no_overlap` atómico | ✅ |
+| **0.10** | Inicio de sesión PBKDF2, sesiones con caducidad, límite de intentos, resúmenes, copias de seguridad, `dpx prompt` | ✅ |
+| **0.11** | Windows nativo (`platform.hpp`), `on_delete` transaccional, rutas anidadas, `now`/`days_between`/`coalesce`/`trim`/`endswith`, filtros/impresión en panel, Docker/Caddy/Nginx/systemd y CI de 3 SO | ✅ |
+| **0.12** | Detoprox Studio (`dpx studio`), servidor LSP (`dpx lsp`), formateador (`dpx fmt`), `dpx ask` autocorrectivo, extensión VS Code `1.0.0` | ✅ |
+| **1.0.0** | Auditoría persistente (`_dpx_audit` / `dpx audit`), `--trust-proxy`, expiración de tokens (`--expires-days`), cambio de contraseña (`POST /_password`), `--private-schema`, `--cors`, SDK TypeScript + hooks React verificados, plantillas `clinica` y `facturacion` | ✅ |
+
+## Siguientes pasos (1.x)
+
+- Permisos a nivel de registro (propiedad de filas por usuario).
+- Condiciones sobre transiciones de `flow` y reglas entre registros agregadas.
+- Exportación nativa a PDF desde plantillas de reporte e integraciones de avisos (correo / webhooks).
+- PostgreSQL / réplicas opcionales para cargas de alta concurrencia.
+- Publicación de la extensión VS Code `1.0.0` en Marketplace y Open VSX.
+- Verificación continua de uso real con equipos externos y estabilidad semántica `1.x`.

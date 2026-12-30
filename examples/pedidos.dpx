@@ -1,0 +1,26 @@
+# Pedidos con flujo de estados y acciones automáticas.
+# Ejecuta:  dpx run examples/pedidos.dpx
+app Pedidos
+db "pedidos.db"
+
+model Pedido {
+  cliente:    text required minlen(2)
+  total:      decimal required min(0)
+  estado:     enum("nuevo", "pagado", "enviado", "entregado", "cancelado") default "nuevo"
+  creado:     date
+  pagado_en:  date
+  enviado_en: date
+
+  # Solo se permiten estas transiciones; "entregado" y "cancelado" son finales.
+  flow estado {
+    nuevo   -> pagado, cancelado
+    pagado  -> enviado, cancelado
+    enviado -> entregado
+
+    on nuevo   set creado     = today()
+    on pagado  set pagado_en  = today()
+    on enviado set enviado_en = today()
+  }
+
+  check enviado_en == null or pagado_en != null message "no se puede enviar un pedido sin pago"
+}
