@@ -265,12 +265,12 @@ inline std::string openapiJson(const App& app, const std::string& version) {
       params.push(param("order", "query", "string", "Campo de orden; prefija con '-' para descendente (p.ej. -id)"));
       params.push(param("format", "query", "string", "json (por defecto) o csv: descarga todo el resultado filtrado como CSV (hasta 100000 filas)"));
       for (auto& f : m.fields) {
-        if (f.computed) continue;  // no se puede filtrar por campos calculados
         const char* t = (f.type == Type::Int || f.type == Type::Ref) ? "integer" : f.type == Type::Decimal ? "number" : f.type == Type::Bool ? "boolean" : "string";
-        params.push(param(f.name, "query", t, "Filtra por igualdad exacta"));
+        std::string extra = f.computed ? " (campo calculado)" : "";
+        params.push(param(f.name, "query", t, "Filtra por igualdad exacta" + extra));
         if (f.type == Type::Int || f.type == Type::Decimal || f.type == Type::Date || f.type == Type::DateTime) {
-          params.push(param(f.name + "_gte", "query", t, "Mayor o igual que"));
-          params.push(param(f.name + "_lte", "query", t, "Menor o igual que"));
+          params.push(param(f.name + "_gte", "query", t, "Mayor o igual que" + extra));
+          params.push(param(f.name + "_lte", "query", t, "Menor o igual que" + extra));
         }
       }
       get.set("parameters", std::move(params));
@@ -349,7 +349,7 @@ inline std::string openapiJson(const App& app, const std::string& version) {
     {
       Json sm = Json::obj(), get = Json::obj(), params = Json::arr(), resp = Json::obj();
       get.set("summary", Json::str("Resumen de " + m.route + ": totales y agrupación"));
-      get.set("description", Json::str("Recuento y agregados con o sin agrupar. Acepta los mismos filtros y la misma búsqueda que el listado. No se puede agrupar ni sumar un campo calculado."));
+      get.set("description", Json::str("Recuento y agregados con o sin agrupar. Acepta los mismos filtros y la misma búsqueda que el listado, incluidos campos calculados."));
       get.set("tags", [&] { Json t = Json::arr(); t.push(Json::str(m.name)); return t; }());
       params.push(param("group", "query", "string", "Campo por el que agrupar; en date/datetime admite :day, :month o :year (p. ej. creado:month)"));
       params.push(param("sum", "query", "string", "Campos numéricos a sumar, separados por comas"));
