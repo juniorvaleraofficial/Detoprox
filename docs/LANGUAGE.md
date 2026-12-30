@@ -184,12 +184,18 @@ app.dpx:4:6 — tipo desconocido 'txt'. ¿quisiste decir 'text'? Tipos válidos:
 
 Al arrancar y en cada recarga, Detoprox crea las tablas que faltan y **añade** las columnas nuevas. **Nunca borra ni modifica** columnas existentes: si quitas o cambias un campo en el `.dpx`, la columna vieja queda en la base de datos sin usarse. Un campo nuevo marcado `required` no se aplica retroactivamente a las filas antiguas (quedarán en `null` hasta que las edites).
 
+## Relaciones `on_delete`, funciones `1.0` y herramientas
+
+- **Políticas de borrado:** en cualquier campo `ref` puedes añadir `on_delete restrict` (por defecto), `on_delete cascade` o `on_delete set_null` (incompatible con `required`). Se ejecutan dentro de una transacción con detección de ciclos.
+- **Funciones de expresión (`1.0`):** `len`, `lower`, `upper`, `trim`, `contains`, `startswith`, `endswith`, `abs`, `round`, `min`, `max`, `if`, `coalesce`, `today`, `now`, `days_between`.
+- **Herramientas integradas:** `dpx fmt [--write|--check]`, `dpx lsp`, `dpx studio`, `dpx ask`, `dpx audit`.
+
 ## Contraseñas, resúmenes y copias
 
-- **Contraseña:** `dpx users passwd <nombre> <archivo.dpx>` (mínimo 10 caracteres). Con ella la persona entra al panel con usuario y contraseña; el token de API sigue existiendo para programas. Ver [SECURITY](../SECURITY.md) para los detalles y límites.
-- **Resúmenes:** no se declaran en el `.dpx`: el panel (botón **Resumen**) y `GET /api/<ruta>/summary` funcionan con cualquier modelo. Ver [API](API.md#resumen-totales-y-agrupación).
-- **Copias de seguridad:** `dpx backup` y `dpx run --backup-every`. Ver la [guía rápida](QUICKSTART.md).
+- **Contraseña:** `dpx users passwd <nombre> <archivo.dpx>` (mínimo 10 caracteres) o cambio de autoservicio en el panel (`POST /_password`). Los tokens de API admiten `--expires-days N`.
+- **Resúmenes:** no se declaran en el `.dpx`: el panel (botón **Resumen**) y `GET /api/<ruta>/summary` funcionan con cualquier modelo.
+- **Copias de seguridad:** `dpx backup` y `dpx run --backup-every`. Ver [DEPLOY](DEPLOY.md) y [QUICKSTART](QUICKSTART.md).
 
 ## Límites actuales
 
-Las transiciones de un `flow` pueden restringirse por rol (`enter`) pero no dependen de otros registros. Sin roles ni permisos por modelo, sin flujos de estados ni reglas «al crear/actualizar» que ejecuten acciones, sin aritmética de fechas, sin listados anidados (`/api/clientes/1/pedidos`), sin borrado en cascada. Ver [ROADMAP](ROADMAP.md) y la gramática completa en [GRAMMAR](GRAMMAR.md).
+Las transiciones de un `flow` pueden restringirse por rol (`enter`) pero no dependen de otros registros. No hay permisos por registro (propiedad individual de filas), ni reglas `check` agregadas sobre otros registros, ni tipos `time`/`file`/`image`, ni exportación directa a PDF (el panel ofrece vista imprimible `@media print`). Ver [ROADMAP](ROADMAP.md) y [GRAMMAR](GRAMMAR.md).

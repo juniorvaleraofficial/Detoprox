@@ -19,7 +19,7 @@
 #include "studio.hpp"
 #include "web.hpp"
 
-#define DPX_VERSION "0.12.0"
+#define DPX_VERSION "1.0.0"
 
 // Coste de PBKDF2 para las contraseñas (≈0,1 s por comprobación): frena los ataques de fuerza bruta si se filtra la base de datos.
 static const unsigned DPX_PASS_ITERATIONS = 120000;
@@ -74,6 +74,8 @@ class Service {
   void setToken(std::string t) { token_ = std::move(t); }
   void setSessionHours(double h) { if (h > 0) sessionTtl_ = (long long)(h * 3600); }
   void setStudio(bool on) { studioEnabled_ = on; }
+  void setTrustProxy(bool on) { trustProxy_ = on; }
+  void setPrivateSchema(bool on) { privateSchema_ = on; }
   bool hasToken() const { return !token_.empty(); }
   void backupTo(const std::string& dest) { if (db_) db_->backupTo(dest); }
 
@@ -116,14 +118,19 @@ class Service {
     if (p == "/_login") return login(rq);
     if (p == "/_logout") {  // cierra la sesión (si el token es de sesión); siempre 204
       if (rq.method != "POST") return notAllowed("POST");
+      Identity w = authenticate(rq);
       auto it = rq.headers.find("authorization");
-      if (db_ && it != rq.headers.end() && it->second.compare(0, 7, "Bearer ") == 0 && it->second.size() > 7) db_->deleteSession(sha256Hex(it->second.substr(7)));
+      if (db_ && it != rq.headers.end() && it->second.compare(0, 7, "Bearer ") == 0 && it->second.size() > 7) {
+        db_->deleteSession(sha256Hex(it->second.substr(7)));
+        if (w.authed) db_->logAudit(w.name, w.role, clientIp(rq), "logout", "_session", 0, "");
+      }
       Response r; r.status = 204; return r;
     }
     Identity who;
-    bool authReq = false;
-    if (p.rfind("/api/", 0) == 0 || p == "/_me") {
-      authReq = authRequired(rt->app);
+    bool authReq = authRequired(rt->app);
+    bool isSchemaRoute = (p == "/openapi.json" || p == "/client.ts" || p == "/_schema");
+    bool needAuth = (p.rfind("/api/", 0) == 0 || p == "/_me" || p == "/_password" || (privateSchema_ && isSchemaRoute));
+    if (needAuth) {
       who = authenticate(rq);
       if (authReq && !who.authed) {
         Response r = fail(401, "unauthorized", "se requiere un token válido: cabecera Authorization: Bearer <token>");
@@ -131,6 +138,7 @@ class Service {
         return r;
       }
     }
+    if (p == "/_password") return changePassword(rq, who);
 
     if (p == "/" || p == "/docs") {
       if (rq.method != "GET") return notAllowed("GET");
@@ -142,13 +150,14 @@ class Service {
     if (p == "/client.ts") { Response r; r.ctype = "text/plain; charset=utf-8"; r.body = rt->ts; return r; }
     if (p == "/_schema") { Response r; r.body = rt->schema; return r; }
     if (p == "/health") { Response r; r.body = "{\"status\":\"ok\",\"version\":\"" DPX_VERSION "\"}"; return r; }
+    if (p == "/favicon.ico") { Response r; r.status = 204; r.body = ""; return r; }
     if (p == "/_status") {
       std::string e;
       { std::lock_guard<std::mutex> g(mu_); e = lastError_; }
       Json j = Json::obj();
       j.set("version", Json::num((double)rt->version));
       j.set("error", e.empty() ? Json::null() : Json::str(e));
-      j.set("auth", Json::boolean(authRequired(rt->app)));
+      j.set("auth", Json::boolean(authReq));
       Response r; r.body = j.dump(); return r;
     }
     if (p == "/_me") {  // quién soy y qué puedo hacer (para que el panel oculte lo que no está permitido)
@@ -168,6 +177,21 @@ class Service {
       }
       j.set("can", std::move(perm));
       Response r; r.body = j.dump(); return r;
+    }
+    if (p == "/api/_audit") {
+      if (rq.method != "GET") return notAllowed("GET, OPTIONS");
+      if (authReq && !who.super && who.role != "admin")
+        return fail(403, "forbidden", "solo el rol 'admin' puede consultar el registro de auditoría");
+      long limit = 50, offset = 0;
+      auto it = rq.query.find("limit");
+      if (it != rq.query.end()) { if (!parseInt(it->second, limit) || limit < 1) return fail(400, "invalid_param", "limit debe ser >= 1"); if (limit > 500) limit = 500; }
+      it = rq.query.find("offset");
+      if (it != rq.query.end()) { if (!parseInt(it->second, offset)) return fail(400, "invalid_param", "offset debe ser >= 0"); }
+      std::string actor, act, res;
+      if ((it = rq.query.find("actor")) != rq.query.end()) actor = it->second;
+      if ((it = rq.query.find("action")) != rq.query.end()) act = it->second;
+      if ((it = rq.query.find("resource")) != rq.query.end()) res = it->second;
+      return ok(200, db_->listAudit(limit, offset, actor, act, res));
     }
 
     if (p.rfind("/api/", 0) == 0) {
@@ -217,6 +241,26 @@ class Service {
   std::string token_;
   long long sessionTtl_ = 12 * 3600;  // duración de una sesión de inicio de sesión
   bool studioEnabled_ = false;
+  bool trustProxy_ = false;
+  bool privateSchema_ = false;
+
+  std::string clientIp(const Request& rq) const {
+    if (!trustProxy_) return rq.peer;
+    auto trim = [](std::string s) {
+      size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t");
+      return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+    };
+    if (auto it = rq.headers.find("x-forwarded-for"); it != rq.headers.end() && !it->second.empty()) {
+      size_t c = it->second.find(',');
+      std::string first = trim(c == std::string::npos ? it->second : it->second.substr(0, c));
+      if (!first.empty()) return first.substr(0, 64);
+    }
+    if (auto it = rq.headers.find("x-real-ip"); it != rq.headers.end() && !it->second.empty()) {
+      std::string ip = trim(it->second);
+      if (!ip.empty()) return ip.substr(0, 64);
+    }
+    return rq.peer;
+  }
 
   static Json checkJsonObj(const std::string& src, const std::string& file) {
     Json out = Json::obj();
@@ -402,7 +446,8 @@ class Service {
     if (!u || !p || u->kind != Json::Str || p->kind != Json::Str || u->s.empty() || u->s.size() > 64 || p->s.size() > 256)
       return fail(400, "invalid_request", "envía {\"user\": \"…\", \"password\": \"…\"}");
     if (!db_) return fail(503, "not_ready", "el servicio aún no está listo");
-    long long wait = retryAfter(u->s, rq.peer);
+    std::string ip = clientIp(rq);
+    long long wait = retryAfter(u->s, ip);
     if (wait > 0) {
       Response r = fail(429, "too_many_attempts", "Demasiados intentos. Espera " + std::to_string(wait) + " s e inténtalo de nuevo.");
       r.headers.push_back({"Retry-After", std::to_string(wait)});
@@ -413,14 +458,59 @@ class Service {
     // Se calcula PBKDF2 aunque el usuario no exista: así no se puede averiguar qué usuarios existen por el tiempo de respuesta.
     std::string hash = toHex(pbkdf2Sha256(p->s, found ? ua.salt : std::string("0123456789abcdef0123456789abcdef"), found ? ua.iter : DPX_PASS_ITERATIONS, 32));
     if (!found || !constEq(hash, ua.hash)) {
-      recordFail(u->s, rq.peer);
+      recordFail(u->s, ip);
+      db_->logAudit(u->s, "", ip, "login_failed", "_session", 0, "");
       return fail(401, "unauthorized", "usuario o contraseña incorrectos");
     }
-    recordSuccess(u->s, rq.peer);
+    recordSuccess(u->s, ip);
     std::string token;
     if (!randomHex(32, token)) return fail(500, "internal", "no se pudo generar la sesión");
     long long now = (long long)std::time(nullptr);
     db_->createSession(sha256Hex(token), ua.name, now + sessionTtl_, now);
+    db_->logAudit(ua.name, ua.role, ip, "login", "_session", 0, "");
+    Json j = Json::obj();
+    j.set("token", Json::str(token));
+    j.set("expires", Json::num((double)(now + sessionTtl_)));
+    j.set("name", Json::str(ua.name));
+    j.set("role", Json::str(ua.role));
+    Response r; r.body = j.dump();
+    r.headers.push_back({"Cache-Control", "no-store"});
+    return r;
+  }
+
+  Response changePassword(const Request& rq, const Identity& who) {
+    if (rq.method != "POST") return notAllowed("POST");
+    if (!who.authed) {
+      Response r = fail(401, "unauthorized", "se requiere sesión activa");
+      r.headers.push_back({"WWW-Authenticate", "Bearer"});
+      return r;
+    }
+    if (who.super) return fail(403, "forbidden", "el token maestro no tiene contraseña propia; usa DPX_TOKEN");
+    if (!db_) return fail(503, "not_ready", "el servicio aún no está listo");
+    Json body;
+    if (!readBody(rq, body) || body.kind != Json::Obj)
+      return fail(400, "invalid_json", "envía {\"currentPassword\": \"…\", \"newPassword\": \"…\"}");
+    const Json* cp = body.find("currentPassword");
+    const Json* np = body.find("newPassword");
+    if (!cp || !np || cp->kind != Json::Str || np->kind != Json::Str)
+      return fail(400, "invalid_request", "envía {\"currentPassword\": \"…\", \"newPassword\": \"…\"}");
+    UserAuth ua;
+    bool found = db_->userAuth(who.name, ua);
+    std::string curHash = toHex(pbkdf2Sha256(cp->s, found ? ua.salt : std::string("0123456789abcdef0123456789abcdef"), found ? ua.iter : DPX_PASS_ITERATIONS, 32));
+    if (!found || !constEq(curHash, ua.hash))
+      return fail(401, "unauthorized", "contraseña actual incorrecta");
+    if (np->s.size() < 10) return fail(422, "validation", "la nueva contraseña debe tener al menos 10 caracteres");
+    if (np->s.size() > 256) return fail(422, "validation", "la nueva contraseña no puede pasar de 256 caracteres");
+    if (np->s == who.name) return fail(422, "validation", "la nueva contraseña no puede ser igual al nombre de usuario");
+    if (np->s == cp->s) return fail(422, "validation", "la nueva contraseña debe ser distinta de la actual");
+    std::string salt;
+    if (!randomHex(16, salt)) return fail(500, "internal", "no se pudo generar la sal");
+    db_->setUserPassword(who.name, salt, toHex(pbkdf2Sha256(np->s, salt, DPX_PASS_ITERATIONS, 32)), DPX_PASS_ITERATIONS);
+    std::string token;
+    if (!randomHex(32, token)) return fail(500, "internal", "no se pudo generar la nueva sesión");
+    long long now = (long long)std::time(nullptr);
+    db_->createSession(sha256Hex(token), ua.name, now + sessionTtl_, now);
+    db_->logAudit(ua.name, ua.role, clientIp(rq), "password_change", "_users", 0, "");
     Json j = Json::obj();
     j.set("token", Json::str(token));
     j.set("expires", Json::num((double)(now + sessionTtl_)));
@@ -458,8 +548,9 @@ class Service {
     if (!token_.empty() && constEq(tok, token_)) { w.authed = w.super = true; w.name = "token"; w.role = "admin"; return w; }
     if (tok.empty() || tok.size() > 256 || !db_) return w;
     std::string name, role, hash = sha256Hex(tok);
-    if (db_->sessionUser(hash, (long long)std::time(nullptr), name, role)) { w.authed = w.session = true; w.name = name; w.role = role; return w; }
-    if (db_->userByHash(hash, name, role)) { w.authed = true; w.name = name; w.role = role; }
+    long long now = (long long)std::time(nullptr);
+    if (db_->sessionUser(hash, now, name, role)) { w.authed = w.session = true; w.name = name; w.role = role; return w; }
+    if (db_->userByHash(hash, name, role, now)) { w.authed = true; w.name = name; w.role = role; }
     return w;
   }
   // Hay autenticación si existe un token maestro, usuarios, roles o algún bloque `access`: así un archivo que
@@ -792,7 +883,7 @@ class Service {
     if (!hasId || idPart.empty()) {
       if (hasId) return fail(404, "not_found", "ruta no encontrada");
       if (rq.method == "GET") return list(m, rq);
-      if (rq.method == "POST") return create(app, m, rq);
+      if (rq.method == "POST") return create(app, m, rq, who);
       return notAllowed("GET, POST, OPTIONS");
     }
     if (idPart == "summary") {
@@ -801,7 +892,7 @@ class Service {
     }
     if (idPart == "import") {
       if (rq.method != "POST") return notAllowed("POST, OPTIONS");
-      return importCsv(app, m, rq);
+      return importCsv(app, m, rq, who);
     }
     size_t nested = idPart.find('/');
     if (nested != std::string::npos) {
@@ -837,6 +928,7 @@ class Service {
     }
     long long id;
     if (!parseId(idPart, id)) return fail(400, "invalid_id", "el id debe ser un entero positivo");
+    std::string actor = who.authed ? who.name : "anon", role = who.authed ? who.role : "";
     if (rq.method == "GET") {
       Json row;
       if (!db_->get(m, id, row)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
@@ -856,12 +948,14 @@ class Service {
       for (auto& st : entered) if (!canEnter(who, m, st)) return forbiddenEnter(who, m, st);
       if (!runChecks(m, withComputed(m, recordFromValues(m, &existing, vals)), chk)) return fail(422, "validation", "datos inválidos", chk);
       if (!db_->update(m, id, vals)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
+      db_->logAudit(actor, role, clientIp(rq), entered.empty() ? "update" : "transition", m.route, id, entered.empty() ? "" : ("-> " + entered[0]));
       Json row;
       db_->get(m, id, row);
       return ok(200, withComputed(m, row));
     }
     if (rq.method == "DELETE") {
       if (!db_->remove(app, m, id)) return fail(404, "not_found", m.name + " " + idPart + " no existe");
+      db_->logAudit(actor, role, clientIp(rq), "delete", m.route, id, "");
       Response r; r.status = 204; return r;
     }
     return notAllowed("GET, PUT, DELETE, OPTIONS");
@@ -873,7 +967,7 @@ class Service {
     catch (const std::exception& e) { lastJsonErr() = e.what(); return false; }
   }
 
-  Response create(const App& app, const Model& m, const Request& rq) {
+  Response create(const App& app, const Model& m, const Request& rq, const Identity& who) {
     Json body;
     if (!readBody(rq, body)) return fail(400, "invalid_json", lastJsonErr());
     Values vals;
@@ -883,6 +977,7 @@ class Service {
     if (!applyFlows(m, nullptr, vals, chk)) return fail(422, "validation", "datos inválidos", chk);
     if (!runChecks(m, withComputed(m, recordFromValues(m, nullptr, vals)), chk)) return fail(422, "validation", "datos inválidos", chk);
     long long id = db_->insert(m, vals);
+    db_->logAudit(who.authed ? who.name : "anon", who.authed ? who.role : "", clientIp(rq), "create", m.route, id, "");
     Json row;
     db_->get(m, id, row);
     Response r = ok(201, withComputed(m, row));
@@ -979,7 +1074,7 @@ class Service {
     }
   }
 
-  Response importCsv(const App& app, const Model& m, const Request& rq) {
+  Response importCsv(const App& app, const Model& m, const Request& rq, const Identity& who) {
     if (rq.body.empty()) return fail(400, "invalid_csv", "el cuerpo está vacío; envía el CSV con encabezado");
     std::vector<std::vector<std::string>> rows;
     std::string perr;
@@ -1028,6 +1123,7 @@ class Service {
           addErr(d, e.field, e.what(), e.index >= 0 ? e.index + 2 : 0);
           return fail(422, "import_failed", "el archivo tiene errores; no se importó nada", d);
         }
+        db_->logAudit(who.authed ? who.name : "anon", who.authed ? who.role : "", clientIp(rq), "import", m.route, 0, std::to_string(all.size()) + " registros");
         Json j = Json::obj();
         j.set("inserted", Json::num((double)all.size()));
         return ok(201, j);

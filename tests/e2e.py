@@ -940,15 +940,144 @@ model Pago {
         check("archivo generado por dpx ask pasa dpx check", cli("check", ask_out).returncode == 0)
     finally:
         msrv.shutdown(); msrv.server_close()
-    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir): shutil.rmtree(d_, ignore_errors=True)
+    # =================== v1.0.0: auditoría, trust-proxy, caducidad tokens, /_password, private-schema, CORS, plantillas y SDK TS ===================
+    print("-- v1.0.0: auditoría, seguridad avanzada, plantillas y SDK TypeScript")
+    v10dir = tempfile.mkdtemp()
+    v10dpx = os.path.join(v10dir, "fac.dpx")
+    shutil.copy(os.path.join(ROOT, "examples", "facturacion.dpx"), v10dpx)
+    v10db = os.path.join(v10dir, "fac.db")
+    r = cli("new", "clinica", os.path.join(v10dir, "cli.dpx"))
+    check("dpx new clinica funciona y pasa check", r.returncode == 0 and cli("check", os.path.join(v10dir, "cli.dpx")).returncode == 0, r.stderr)
+    r = cli("new", "facturacion", os.path.join(v10dir, "f2.dpx"))
+    check("dpx new facturacion funciona y pasa check", r.returncode == 0 and cli("check", os.path.join(v10dir, "f2.dpx")).returncode == 0, r.stderr)
+    check("ejemplo clinica.dpx es válido", cli("check", os.path.join(ROOT, "examples", "clinica.dpx")).returncode == 0)
+    check("ejemplo facturacion.dpx es válido", cli("check", os.path.join(ROOT, "examples", "facturacion.dpx")).returncode == 0)
+    # Usuarios: ventas (normal), gerencia (normal), adm (admin), y token con caducidad corta
+    r_v = cli("users", "add", "vta", v10dpx, "--role", "ventas", "--db", v10db)
+    VTA_TOK = re.search(r"([0-9a-f]{64})", r_v.stdout).group(1)
+    r_a = cli("users", "add", "adm", v10dpx, "--role", "admin", "--db", v10db)
+    ADM10 = re.search(r"([0-9a-f]{64})", r_a.stdout).group(1)
+    r_e = cli("users", "add", "temp", v10dpx, "--role", "ventas", "--db", v10db, "--expires-days", "0.00001")
+    TEMP_TOK = re.search(r"([0-9a-f]{64})", r_e.stdout).group(1)
+    cli("users", "passwd", "vta", v10dpx, "--db", v10db, input="clave_ventas_123\n")
+    ul = cli("users", "list", v10dpx, "--db", v10db)
+    check("users list muestra columna CADUCA", "CADUCA" in ul.stdout and "nunca" in ul.stdout, ul.stdout)
+    time.sleep(2.1)
+    ul2 = cli("users", "list", v10dpx, "--db", v10db)
+    check("users list marca token caducado como EXPIRADO", "EXPIRADO" in ul2.stdout, ul2.stdout)
+    # Servidor con --trust-proxy, --private-schema y --cors
+    s10 = socket.socket(); s10.bind(("127.0.0.1", 0)); P10 = s10.getsockname()[1]; s10.close()
+    BASE = f"http://127.0.0.1:{P10}"
+    proc10 = subprocess.Popen([DPX, "run", v10dpx, "--port", str(P10), "--db", v10db, "--trust-proxy", "--private-schema", "--cors", "https://app.ejemplo.com"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    extra.append(proc10)
+    for _ in range(50):
+        try: urllib.request.urlopen(BASE + "/health", timeout=1); break
+        except Exception: time.sleep(0.1)
+    # --private-schema protege /_schema, /openapi.json, /client.ts
+    for sp in ("/_schema", "/openapi.json", "/client.ts"):
+        c, _, _ = req("GET", sp)
+        check(f"--private-schema protege {sp} sin sesión (401)", c == 401)
+    c, _, hdrs = req("GET", "/_schema", headers={"Authorization": "Bearer " + ADM10})
+    check("--private-schema permite /_schema con auth y --cors devuelve origen + Vary", c == 200 and hdrs["Access-Control-Allow-Origin"] == "https://app.ejemplo.com" and hdrs["Vary"] == "Origin", str(dict(hdrs)))
+    # Token caducado -> 401
+    c, _, _ = req("GET", "/api/clientes", headers={"Authorization": "Bearer " + TEMP_TOK})
+    check("token de API expirado devuelve 401", c == 401)
+    # --trust-proxy usa X-Forwarded-For para auditoría y rate limit
+    c, _, _ = req("POST", "/_login", {"user": "vta", "password": "mal"}, headers={"X-Forwarded-For": "203.0.113.55, 10.0.0.1"})
+    check("login fallido con X-Forwarded-For → 401", c == 401)
+    c, lj, _ = req("POST", "/_login", {"user": "vta", "password": "clave_ventas_123"}, headers={"X-Forwarded-For": "203.0.113.55"})
+    check("login correcto con X-Forwarded-For → 200", c == 200 and lj["name"] == "vta", str(lj))
+    SES_TOK = lj["token"]
+    # POST /_password (autoservicio)
+    c, _, _ = req("POST", "/_password", {"currentPassword": "mala", "newPassword": "nueva_clave_segura"}, headers={"Authorization": "Bearer " + SES_TOK})
+    check("POST /_password rechaza contraseña actual incorrecta (401)", c == 401)
+    c, _, _ = req("POST", "/_password", {"currentPassword": "clave_ventas_123", "newPassword": "corta"}, headers={"Authorization": "Bearer " + SES_TOK})
+    check("POST /_password rechaza contraseña corta (422)", c == 422)
+    c, pwj, _ = req("POST", "/_password", {"currentPassword": "clave_ventas_123", "newPassword": "clave_ventas_nueva_456"}, headers={"Authorization": "Bearer " + SES_TOK})
+    check("POST /_password cambia contraseña y devuelve nueva sesión", c == 200 and pwj["token"] != SES_TOK, str(pwj))
+    c, _, _ = req("GET", "/_me", headers={"Authorization": "Bearer " + SES_TOK})
+    check("sesión anterior invalidada tras /_password", c == 401)
+    SES_TOK = pwj["token"]
+    c, _, _ = req("GET", "/_me", headers={"Authorization": "Bearer " + SES_TOK})
+    check("nueva sesión válida tras /_password", c == 200)
+    # CRUD + transition + audit
+    VH = {"Authorization": "Bearer " + SES_TOK}
+    AH = {"Authorization": "Bearer " + ADM10}
+    c, cl1, _ = req("POST", "/api/clientes", {"nombre": "Soluciones SA"}, headers=VH)
+    check("crear Cliente en facturacion", c == 201, str(cl1))
+    c, fac1, _ = req("POST", "/api/facturas", {"cliente": cl1["id"], "numero": "F-001", "emitida": "2026-01-01", "vence": "2026-01-31", "subtotal": 100}, headers=VH)
+    check("crear Factura calcula plazo, impuesto y total", c == 201 and fac1["plazo_dias"] == 30 and fac1["impuesto"] == 18 and fac1["total"] == 118, str(fac1))
+    c, fac_up, _ = req("PUT", f"/api/facturas/{fac1['id']}", {"estado": "emitida"}, headers=VH)
+    check("transición Factura borrador → emitida", c == 200 and fac_up["estado"] == "emitida", str(fac_up))
+    c, _, _ = req("GET", "/api/_audit", headers=VH)
+    check("rol no-admin recibe 403 en /api/_audit", c == 403)
+    c, aud, _ = req("GET", "/api/_audit?limit=50", headers=AH)
+    acts = {x["action"] for x in aud["data"]}
+    check("GET /api/_audit registra login_failed, login, password_change, create, transition", c == 200 and {"login_failed", "login", "password_change", "create", "transition"}.issubset(acts), str(acts))
+    check("--trust-proxy guardó la IP real 203.0.113.55 en auditoría", any(x["action"] == "login" and x["ip"] == "203.0.113.55" for x in aud["data"]), str(aud["data"][:5]))
+    r_aud = cli("audit", v10dpx, "--db", v10db, "--action", "transition", "--json")
+    check("dpx audit --action transition --json funciona", r_aud.returncode == 0 and json.loads(r_aud.stdout)["total"] >= 1, r_aud.stdout + r_aud.stderr)
+    # Test de ignorar X-Forwarded-For cuando NO se pasa --trust-proxy
+    s10b = socket.socket(); s10b.bind(("127.0.0.1", 0)); P10B = s10b.getsockname()[1]; s10b.close()
+    BASE = f"http://127.0.0.1:{P10B}"
+    proc10b = subprocess.Popen([DPX, "run", v10dpx, "--port", str(P10B), "--db", v10db], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    extra.append(proc10b)
+    for _ in range(50):
+        try: urllib.request.urlopen(BASE + "/health", timeout=1); break
+        except Exception: time.sleep(0.1)
+    req("POST", "/_login", {"user": "vta", "password": "clave_ventas_nueva_456"}, headers={"X-Forwarded-For": "198.51.100.77"})
+    c, aud_b, _ = req("GET", "/api/_audit?limit=1", headers=AH)
+    check("sin --trust-proxy se ignora X-Forwarded-For (IP es 127.0.0.1)", c == 200 and aud_b["data"][0]["ip"] == "127.0.0.1", str(aud_b))
+    # Node 22 TypeScript SDK + React hooks.ts verification
+    node_bin = shutil.which("node")
+    if node_bin and subprocess.run([node_bin, "-e", "process.exit(+process.versions.node.split('.')[0] >= 22 ? 0 : 1)"]).returncode == 0:
+        tsdir = os.path.join(v10dir, "ts_test")
+        os.makedirs(os.path.join(tsdir, "node_modules", "react"), exist_ok=True)
+        cli("ts", v10dpx, "-o", os.path.join(tsdir, "client.ts"))
+        shutil.copy(os.path.join(ROOT, "clients", "typescript", "hooks.ts"), os.path.join(tsdir, "hooks.ts"))
+        open(os.path.join(tsdir, "node_modules", "react", "package.json"), "w").write('{"name":"react","main":"index.js","type":"module"}')
+        open(os.path.join(tsdir, "node_modules", "react", "index.js"), "w").write('export function useState(v){return [v,()=>{}]} export function useCallback(f){return f} export function useEffect(f){f()}\n')
+        open(os.path.join(tsdir, "run.ts"), "w", encoding="utf-8").write(f'''
+import assert from "node:assert/strict";
+import {{ DetoproxClient }} from "./client.ts";
+import {{ withQuery, useDetoproxQuery, useDetoproxMutation }} from "./hooks.ts";
+const c = new DetoproxClient("{BASE}");
+const ses = await c.login("vta", "clave_ventas_nueva_456");
+assert.equal(ses.name, "vta");
+const cl = await c.clientes.create({{ nombre: "Cliente TS" }});
+const fac = await c.facturas.create({{ cliente: cl.id, numero: "F-TS-1", emitida: "2026-02-01", vence: "2026-02-11", subtotal: 50 }});
+const rel = await c.clientes.listRelated(cl.id, "facturas");
+assert.equal(rel.total, 1);
+assert.equal(rel.data[0].numero, "F-TS-1");
+const adm = new DetoproxClient("{BASE}", {{ token: "{ADM10}" }});
+const aud = await adm.audit({{ limit: 10 }});
+assert.ok(aud.total >= 1);
+await c.logout();
+assert.equal(c.token, "");
+assert.equal(withQuery("/api/clientes", {{ limit: 5 }}), "/api/clientes?limit=5");
+const q = useDetoproxQuery(adm, "/api/clientes");
+assert.equal(typeof q.refetch, "function");
+const m = useDetoproxMutation(adm, "POST", "/api/clientes");
+assert.equal(typeof m.mutate, "function");
+console.log("TS_OK");
+''')
+        rt = subprocess.run([node_bin, "--experimental-strip-types", "run.ts"], cwd=tsdir, capture_output=True, text=True)
+        check("Node 22 ejecuta client.ts (login/listRelated/audit/logout) y hooks.ts sin errores", rt.returncode == 0 and "TS_OK" in rt.stdout, rt.stdout + rt.stderr)
+    # Comprobar header de seguridad en /health y /
+    c, _, h_ui = req("GET", "/")
+    check("cabeceras de seguridad X-Frame-Options y Referrer-Policy presentes", c == 200 and h_ui["X-Frame-Options"] == "SAMEORIGIN" and h_ui["Referrer-Policy"] == "same-origin")
+    check("panel incluye botones Auditoría y Contraseña", "Auditoría" in req("GET", "/")[1] and "Contraseña" in req("GET", "/")[1])
+    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir, v10dir): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (hdir, d2, d3): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (rdir, adir, fdir): shutil.rmtree(d_, ignore_errors=True)
     shutil.rmtree(tdir, ignore_errors=True)
 finally:
     for _p in extra: _p.terminate()
     proc.terminate()
-    try: proc.wait(3)
-    except Exception: proc.kill()
+    for _p in [*extra, proc]:
+        try: _p.wait(3)
+        except Exception: _p.kill()
     shutil.rmtree(tmp, ignore_errors=True)
 
 print(f"\n{passed} OK, {failed} fallos")

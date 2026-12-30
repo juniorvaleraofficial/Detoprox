@@ -49,10 +49,12 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-sqlite3
             mingw-w64-x86_64-python
+            mingw-w64-x86_64-curl
             zip
       - name: Compilar y probar (Windows)
         env:
           PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
         run: |
           mkdir -p build
           g++ -std=c++17 -O2 -Wall -Wextra -pthread src/main.cpp -o build/dpx.exe -lsqlite3 -lws2_32 -lbcrypt -static-libgcc -static-libstdc++

@@ -27,24 +27,28 @@ static void usage() {
 R"(Detoprox )" DPX_VERSION R"( — de una descripción .dpx a una app funcionando.
 
 Uso:
-  dpx run <archivo.dpx> [--port N] [--host IP] [--db ruta] [--open] [--studio] [--token T] [--session-hours H] [--backup-every H] [--backup-keep N]
+  dpx run <archivo.dpx> [--port N] [--host IP] [--db ruta] [--open] [--studio] [--token T] [--session-hours H]
+        [--backup-every H] [--backup-keep N] [--trust-proxy] [--private-schema] [--cors origen]
         Levanta API REST + panel web + docs. Recarga sola al editar el .dpx.
-        Con un token (--token o la variable DPX_TOKEN) la API exige Authorization: Bearer <token>.
+        Con un token (--token o DPX_TOKEN) o roles/usuarios, la API exige Authorization: Bearer <token>.
   dpx studio <archivo.dpx> [--port N] [--host IP] [--db ruta] [--open]
         Arranca Detoprox Studio (editor web + diseñador visual + asistente IA + app viva en /studio).
   dpx fmt <archivo.dpx> [--write] [--check]
         Formatea el archivo .dpx de forma canónica (--write sobrescribe; --check sale con 1 si falta formatear).
   dpx lsp                            Servidor de lenguaje (LSP) por stdio JSON-RPC 2.0.
-  dpx ask "<descripción>" [-o salida.dpx]
+  dpx ask "<descripción>" [-o salida.dpx] [--from base.dpx]
         Genera un archivo .dpx validado usando una API OpenAI-compatible (DPX_AI_KEY, DPX_AI_URL, DPX_AI_MODEL).
+  dpx audit <archivo.dpx> [--db ruta] [--limit N] [--actor u] [--action a] [--resource r] [--json]
+        Consulta el registro persistente de auditoría.
   dpx backup <archivo.dpx> [destino.db]   Copia de seguridad consistente (se puede hacer con el servidor en marcha).
         Sin destino la guarda en backups/. Opciones: --keep N (conserva solo las N últimas), --check <archivo.db> (verifica una copia).
   dpx prompt                         Imprime una guía para que una IA (ChatGPT, Claude…) escriba tu .dpx a partir de una descripción.
   dpx token                          Genera un token aleatorio seguro (64 caracteres hexadecimales).
-  dpx users add <nombre> <archivo.dpx> --role <rol>    Crea un usuario y muestra su token UNA vez.
+  dpx users add <nombre> <archivo.dpx> --role <rol> [--password] [--expires-days N]
+        Crea un usuario y muestra su token UNA vez.
   dpx users passwd <nombre> <archivo.dpx>   Fija la contraseña con la que el usuario entra al panel (se pide sin mostrarla).
-  dpx users list|token|remove ...    Ver usuarios, renovar el token de uno, o borrarlo:
-        dpx users list <archivo.dpx>   ·   dpx users token <nombre> <archivo.dpx>   ·   dpx users remove <nombre> <archivo.dpx>
+  dpx users list|token|remove ...    Ver usuarios, renovar el token (--expires-days N), o borrarlo:
+        dpx users list <archivo.dpx>   ·   dpx users token <nombre> <archivo.dpx> [--expires-days N]   ·   dpx users remove <nombre> <archivo.dpx>
         Los roles se declaran en el archivo (roles a, b) y los permisos en cada modelo (access { ... }).
   dpx check <archivo.dpx> [--json]   Valida el archivo (--json: para editores y scripts).
         Con '-' lee de stdin:  dpx check - --json --name archivo.dpx
@@ -56,7 +60,7 @@ Uso:
   dpx version | help
 
 Ejemplo:
-  dpx new inventario mi_app.dpx && dpx studio mi_app.dpx
+  dpx new facturacion mi_app.dpx && dpx studio mi_app.dpx
 )";
 }
 
@@ -85,7 +89,7 @@ static std::string optval(int argc, char** argv, const char* flag, const std::st
 }
 // Primer argumento que es el archivo (acepta las opciones antes o después; "-" = stdin).
 static std::string fileArg(int argc, char** argv) {
-  static const char* withValue[] = {"-o", "--port", "--host", "--db", "--name", "--role", "--keep", "--check", "--session-hours", "--backup-every", "--backup-keep", "--token", "--from"};
+  static const char* withValue[] = {"-o", "--port", "--host", "--db", "--name", "--role", "--keep", "--check", "--session-hours", "--backup-every", "--backup-keep", "--token", "--from", "--cors", "--expires-days", "--limit", "--actor", "--action", "--resource"};
   for (int i = 2; i < argc; i++) {
     std::string a = argv[i];
     bool isValue = false;
@@ -224,6 +228,14 @@ static int cmdRun(int argc, char** argv, bool forceStudio = false) {
   Service svc(file, optval(argc, argv, "--db"));
   bool studio = forceStudio || hasflag(argc, argv, "--studio");
   svc.setStudio(studio);
+  bool trustProxy = hasflag(argc, argv, "--trust-proxy");
+  if (!trustProxy) if (const char* e = std::getenv("DPX_TRUST_PROXY")) trustProxy = (std::string(e) == "1" || std::string(e) == "true");
+  svc.setTrustProxy(trustProxy);
+  bool privSchema = hasflag(argc, argv, "--private-schema");
+  if (!privSchema) if (const char* e = std::getenv("DPX_PRIVATE_SCHEMA")) privSchema = (std::string(e) == "1" || std::string(e) == "true");
+  svc.setPrivateSchema(privSchema);
+  std::string cors = optval(argc, argv, "--cors");
+  if (cors.empty()) if (const char* e = std::getenv("DPX_CORS")) cors = e;
   std::string err;
   std::string token = optval(argc, argv, "--token");
   if (!token.empty()) std::cerr << "aviso: --token queda visible en la lista de procesos; es más seguro usar la variable de entorno DPX_TOKEN.\n";
@@ -236,6 +248,7 @@ static int cmdRun(int argc, char** argv, bool forceStudio = false) {
   auto rt = svc.runtime();
 
   HttpServer srv([&](const Request& r) { return svc.handle(r); });
+  if (!cors.empty()) srv.corsOrigin = cors;
   if (!srv.listen(host, port, err)) { std::cerr << "error: " << err << "\n"; return 1; }
   g_server = &srv;
   std::signal(SIGINT, onSignal);
@@ -380,18 +393,24 @@ static int cmdUsers(int argc, char** argv) {
   if (argc < 3) { usage(); return 2; }
   std::string sub = argv[2];
   if (sub != "add" && sub != "list" && sub != "token" && sub != "remove" && sub != "passwd") { std::cerr << "error: subcomando desconocido 'users " << sub << "'. Usa: add, list, token, passwd o remove.\n"; return 2; }
-  std::string role = optval(argc, argv, "--role"), dbOpt = optval(argc, argv, "--db");
+  std::string role = optval(argc, argv, "--role"), dbOpt = optval(argc, argv, "--db"), expOpt = optval(argc, argv, "--expires-days");
   std::vector<std::string> pos;
   for (int i = 3; i < argc; i++) {
     std::string a = argv[i];
-    if (a == "--role" || a == "--db") { i++; continue; }
+    if (a == "--role" || a == "--db" || a == "--expires-days") { i++; continue; }
     if (!a.empty() && a[0] == '-') continue;
     pos.push_back(a);
   }
   bool needName = sub != "list";
   if (pos.size() < (needName ? 2u : 1u)) {
-    std::cerr << "error: faltan argumentos.\n  dpx users add <nombre> <archivo.dpx> --role <rol> [--password]\n  dpx users list <archivo.dpx>\n  dpx users token <nombre> <archivo.dpx>\n  dpx users passwd <nombre> <archivo.dpx>\n  dpx users remove <nombre> <archivo.dpx>\n";
+    std::cerr << "error: faltan argumentos.\n  dpx users add <nombre> <archivo.dpx> --role <rol> [--password] [--expires-days N]\n  dpx users list <archivo.dpx>\n  dpx users token <nombre> <archivo.dpx> [--expires-days N]\n  dpx users passwd <nombre> <archivo.dpx>\n  dpx users remove <nombre> <archivo.dpx>\n";
     return 2;
+  }
+  long long tokenExpires = 0;
+  if (!expOpt.empty()) {
+    double days = std::atof(expOpt.c_str());
+    if (days <= 0) { std::cerr << "error: --expires-days debe ser mayor que 0.\n"; return 2; }
+    tokenExpires = (long long)std::time(nullptr) + std::max<long long>(1, (long long)(days * 86400.0));
   }
   std::string name = needName ? pos[0] : "", file = pos[needName ? 1 : 0];
   warnExt(file);
@@ -402,12 +421,24 @@ static int cmdUsers(int argc, char** argv) {
     if (sub == "list") {
       auto us = db.listUsers();
       if (us.empty()) { std::cout << "No hay usuarios. Crea uno:  dpx users add <nombre> " << file << " --role <rol>\n"; return 0; }
-      std::cout << "  NOMBRE                ROL                   CONTRASEÑA  CREADO\n";
+      long long now = (long long)std::time(nullptr);
+      std::cout << "  NOMBRE                ROL                   CONTRASEÑA  CADUCA        CREADO\n";
       for (auto& u : us) {
         bool known = u.role == "admin" || std::find(app.roles.begin(), app.roles.end(), u.role) != app.roles.end();
         std::string n = u.name + std::string(u.name.size() < 22 ? 22 - u.name.size() : 1, ' ');
         std::string r = u.role + (known ? "" : " (rol ya no declarado)");
-        std::cout << "  " << n << r << std::string(r.size() < 22 ? 22 - r.size() : 1, ' ') << (u.hasPassword ? "sí          " : "no          ") << u.created << "\n";
+        std::string expStr = "nunca";
+        if (u.tokenExpires > 0) {
+          if (u.tokenExpires <= now) expStr = "EXPIRADO";
+          else {
+            std::time_t tt = (std::time_t)u.tokenExpires;
+            std::tm tm{}; dpxGmtime(&tt, &tm);
+            char b[16]; std::strftime(b, sizeof b, "%Y-%m-%d", &tm);
+            expStr = b;
+          }
+        }
+        expStr += std::string(expStr.size() < 14 ? 14 - expStr.size() : 1, ' ');
+        std::cout << "  " << n << r << std::string(r.size() < 22 ? 22 - r.size() : 1, ' ') << (u.hasPassword ? "sí          " : "no          ") << expStr << u.created << "\n";
       }
       return 0;
     }
@@ -432,16 +463,47 @@ static int cmdUsers(int argc, char** argv) {
     std::string tok;
     if (!randomToken(tok)) { std::cerr << "error: no se pudo generar aleatoriedad criptográfica del sistema\n"; return 1; }
     if (sub == "add") {
-      if (!db.addUser(name, role, sha256Hex(tok))) { std::cerr << "error: ya existe el usuario '" << name << "'. Para renovar su token:  dpx users token " << name << " " << file << "\n"; return 1; }
+      if (!db.addUser(name, role, sha256Hex(tok), tokenExpires)) { std::cerr << "error: ya existe el usuario '" << name << "'. Para renovar su token:  dpx users token " << name << " " << file << "\n"; return 1; }
       std::cout << "✔ usuario '" << name << "' creado con el rol '" << role << "'.\n";
       if (hasflag(argc, argv, "--password")) { int rc = setPassword(db, name, file); if (rc != 0) return rc; }
       else std::cout << "  (Para que entre al panel con usuario y contraseña:  dpx users passwd " << name << " " << file << ")\n";
     } else {
-      if (!db.setUserToken(name, sha256Hex(tok))) { std::cerr << "error: no existe el usuario '" << name << "'.\n"; return 1; }
+      if (!db.setUserToken(name, sha256Hex(tok), tokenExpires)) { std::cerr << "error: no existe el usuario '" << name << "'.\n"; return 1; }
       std::cout << "✔ token de '" << name << "' renovado; el anterior deja de funcionar.\n";
     }
     std::cout << "\n  Token de acceso (se muestra UNA sola vez; guárdalo ahora):\n\n  " << tok << "\n\n"
               << "  Se envía así:  Authorization: Bearer <token>   (el panel lo pide al entrar)\n";
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << "error: " << e.what() << "\n";
+    return 1;
+  }
+}
+
+static int cmdAudit(int argc, char** argv) {
+  std::string file = fileArg(argc, argv);
+  if (file.empty() || file == "-") { std::cerr << "uso: dpx audit <archivo.dpx> [--db ruta] [--limit N] [--actor u] [--action a] [--resource r] [--json]\n"; return 2; }
+  warnExt(file);
+  App app;
+  if (!loadApp(file, app)) return 1;
+  std::string dbPath = optval(argc, argv, "--db", app.db);
+  long limit = std::atol(optval(argc, argv, "--limit", "50").c_str());
+  if (limit < 1) limit = 50;
+  if (limit > 500) limit = 500;
+  std::string actor = optval(argc, argv, "--actor"), action = optval(argc, argv, "--action"), resource = optval(argc, argv, "--resource");
+  try {
+    Database db(dbPath);
+    Json res = db.listAudit(limit, 0, actor, action, resource);
+    if (hasflag(argc, argv, "--json")) { std::cout << res.dump() << "\n"; return 0; }
+    const Json* data = res.find("data");
+    if (!data || data->a.empty()) { std::cout << "No hay eventos de auditoría.\n"; return 0; }
+    std::cout << "  FECHA (UTC)           ACTOR          ACCION           RECURSO         ID    DETALLE\n";
+    for (auto& r : data->a) {
+      auto pad = [](const std::string& s, size_t w) { return s + std::string(s.size() < w ? w - s.size() : 1, ' '); };
+      std::string idS = r.find("record_id")->isNull() ? "—" : std::to_string((long long)r.find("record_id")->n);
+      std::cout << "  " << pad(r.find("ts")->s, 22) << pad(r.find("actor")->s, 15) << pad(r.find("action")->s, 17)
+                << pad(r.find("resource")->s, 16) << pad(idS, 6) << r.find("detail")->s << "\n";
+    }
     return 0;
   } catch (const std::exception& e) {
     std::cerr << "error: " << e.what() << "\n";
@@ -538,6 +600,7 @@ int main(int argc, char** argv) {
   if (cmd == "fmt") return cmdFmt(argc, argv);
   if (cmd == "lsp") { LspServer lsp; return lsp.run(); }
   if (cmd == "ask") return cmdAsk(argc, argv);
+  if (cmd == "audit") return cmdAudit(argc, argv);
   if (cmd == "users") return cmdUsers(argc, argv);
   if (cmd == "backup") return cmdBackup(argc, argv);
   if (cmd == "prompt") { std::cout << PROMPT_GUIDE; return 0; }

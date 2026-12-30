@@ -44,7 +44,7 @@ tbody tr:hover{background:var(--hv)}td.act{text-align:right;display:flex;gap:6px
 .pill{padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}.y{background:rgba(22,163,74,.14);color:var(--ok)}.n{background:rgba(107,114,128,.16);color:var(--mu)}
 .mu{color:var(--mu)}.foot{display:flex;align-items:center;gap:10px;padding:12px 14px;color:var(--mu);font-size:13px}.foot .sp{flex:1}
 .empty{padding:48px 16px;text-align:center;color:var(--mu)}.empty b{display:block;font-size:17px;color:var(--tx);margin-bottom:4px}
-dialog{border:0;border-radius:16px;padding:0;width:min(480px,92vw);background:var(--card);color:var(--tx);box-shadow:0 24px 64px rgba(0,0,0,.35)}
+dialog{border:0;border-radius:16px;padding:0;width:min(480px,92vw);max-height:88vh;overflow:auto;background:var(--card);color:var(--tx);box-shadow:0 24px 64px rgba(0,0,0,.35)}
 dialog::backdrop{background:rgba(8,10,20,.55);backdrop-filter:blur(2px)}
 dialog form{padding:22px;display:grid;gap:14px}dialog h2{margin:0;font-size:18px}
 label.f{display:grid;gap:5px;font-size:13px;font-weight:600}label.f small{font-weight:400;color:var(--mu)}label.f input,label.f select{width:100%}label.f input[type=checkbox]{width:18px;height:18px;justify-self:start}
@@ -103,7 +103,34 @@ function tabs(){const t=$('#tabs');t.replaceChildren(...S.schema.models.map((m,i
 function flowOf(n){return((M()&&M().flows)||[]).find(x=>x.field===n)}
 function can(a,route){const r=route||M().route;const c=S.me&&S.me.can&&S.me.can[r];return !c||c[a]!==false}
 function deny(to){const c=S.me&&S.me.can&&S.me.can[M().route];return !!(c&&(c.denyEnter||[]).includes(to))}
-function whoBar(){const w=$('#who');w.replaceChildren();if(S.me&&S.me.auth){w.append(el('span',{class:'chip',title:'Tu sesión'},S.me.name+' · '+S.me.role),el('a',{class:'out',onclick:()=>{const t=sessionStorage.getItem('dpxToken');fetch('/_logout',{method:'POST',headers:t?{Authorization:'Bearer '+t}:{}}).finally(()=>{sessionStorage.removeItem('dpxToken');location.reload()})}},'Salir'))}}
+function whoBar(){const w=$('#who');w.replaceChildren();
+ const canAudit=!S.me||!S.me.auth||S.me.super||S.me.role==='admin';
+ if(canAudit)w.append(el('a',{class:'out',id:'audBtn',onclick:showAudit},'Auditoría'));
+ if(S.me&&S.me.auth){w.append(el('span',{class:'chip',title:'Tu sesión'},S.me.name+' · '+S.me.role));
+  if(S.me.session)w.append(el('a',{class:'out',onclick:showPasswd},'Contraseña'));
+  w.append(el('a',{class:'out',onclick:()=>{const t=sessionStorage.getItem('dpxToken');fetch('/_logout',{method:'POST',headers:t?{Authorization:'Bearer '+t}:{}}).finally(()=>{sessionStorage.removeItem('dpxToken');location.reload()})}},'Salir'))}}
+function showPasswd(){const d=document.createElement('dialog');
+ const cur=el('input',{type:'password',placeholder:'Contraseña actual',autocomplete:'current-password',required:true});
+ const nw=el('input',{type:'password',placeholder:'Nueva contraseña (mín. 10 caracteres)',autocomplete:'new-password',required:true});
+ const er=el('div',{class:'er'});
+ const f=el('form',{method:'dialog'},el('h2',{},'Cambiar contraseña'),cur,nw,er,el('div',{class:'row'},el('button',{type:'button',class:'gh',onclick:()=>d.close()},'Cancelar'),el('button',{type:'submit',class:'pr'},'Guardar')));
+ f.onsubmit=async e=>{e.preventDefault();er.textContent='';
+  try{const res=await api('POST','/_password',{currentPassword:cur.value,newPassword:nw.value});sessionStorage.setItem('dpxToken',res.token);d.close();toast('Contraseña actualizada')}
+  catch(err){er.textContent=(err.details&&err.details[0]&&err.details[0].message)||err.message}};
+ d.append(f);document.body.append(d);d.addEventListener('close',()=>d.remove());d.showModal();cur.focus()}
+function showAudit(){const d=document.createElement('dialog');d.style.width='min(880px,95vw)';
+ const actor=el('input',{placeholder:'Filtrar actor…',style:'max-width:160px'});
+ const act=el('select',{style:'max-width:210px'},el('option',{value:''},'(todas las acciones)'),...['login','login_failed','logout','password_change','create','update','transition','delete','import'].map(a=>el('option',{value:a},a)));
+ const out=el('div',{class:'sumout'});
+ async function run(){const qs=new URLSearchParams({limit:'50'});if(actor.value.trim())qs.set('actor',actor.value.trim());if(act.value)qs.set('action',act.value);
+  try{const r=await api('GET','/api/_audit?'+qs);
+   if(!r.data.length){out.replaceChildren(el('div',{class:'empty'},'Sin eventos registrados.'));return}
+   out.replaceChildren(el('table',{},el('thead',{},el('tr',{},['Fecha (UTC)','Actor','Rol','IP','Acción','Recurso','ID','Detalle'].map(h=>el('th',{style:'cursor:default'},h)))),
+    el('tbody',{},...r.data.map(x=>el('tr',{},el('td',{},x.ts.replace('T',' ').slice(0,19)),el('td',{},x.actor),el('td',{},x.role||'—'),el('td',{},x.ip),el('td',{},el('span',{class:'pill st'},x.action)),el('td',{},x.resource),el('td',{},x.record_id==null?'—':'#'+x.record_id),el('td',{},x.detail||''))))))}
+  catch(e){out.replaceChildren(el('div',{class:'empty'},e.message))}}
+ actor.oninput=run;act.onchange=run;
+ const f=el('form',{method:'dialog'},el('h2',{},'Registro de auditoría'),el('div',{class:'sumctl'},actor,act,el('button',{type:'button',class:'gh sm',onclick:run},'Actualizar')),out,el('div',{class:'row'},el('button',{type:'button',class:'gh',onclick:()=>d.close()},'Cerrar')));
+ d.append(f);document.body.append(d);d.addEventListener('close',()=>d.remove());d.showModal();run()}
 function activeFilterCount(){return Object.values(S.filters).filter(v=>v!==''&&v!=null).length}
 function applyFilterParams(qs){for(const[k,v]of Object.entries(S.filters))if(v!==''&&v!=null)qs.set(k,v)}
 function updatePrintHead(){const m=M(),fs=Object.entries(S.filters).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>k+'='+v);if(S.q)fs.unshift('buscar="'+S.q+'"');$('#phead').replaceChildren(el('h2',{},S.schema.app+' — '+m.name),el('div',{},'Fecha: '+new Date().toLocaleString()+(fs.length?' · Filtros: '+fs.join(', '):'')))}
@@ -128,9 +155,9 @@ async function move(r,fl,to){try{await api('PUT','/api/'+M().route+'/'+r.id,{[fl
 function cell(f,v){if(v===null||v===undefined)return el('span',{class:'mu'},'—');if(f.type==='enum'&&flowOf(f.name))return el('span',{class:'pill st'},String(v));if(f.type==='ref'){const mp=S.refs[f.refRoute];return mp&&mp.get(v)?mp.get(v):'#'+v}if(f.type==='bool')return el('span',{class:'pill '+(v?'y':'n')},v?'Sí':'No');if(f.type==='decimal')return Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:6});return String(v)}
 async function loadRefs(m){for(const f of m.fields)if(f.type==='ref'&&f.refRoute){try{const d=await api('GET','/api/'+f.refRoute+'?limit=200&order=id');const tm=S.schema.models.find(x=>x.route===f.refRoute);const lf=tm&&tm.fields.find(x=>x.type==='text');S.refs[f.refRoute]=new Map(d.data.map(r=>[r.id,'#'+r.id+(lf&&r[lf.name]?' · '+r[lf.name]:'')]))}catch(e){}}}
 async function load(){const m=M();$('#new').style.display=can('create')?'':'none';$('#imp').style.display=can('create')?'':'none';$('#exp').style.display=can('read')?'':'none';$('#rsm').style.display=can('read')?'':'none';await loadRefs(m);renderFilterBar();updatePrintHead();const ord=(S.desc?'-':'')+S.order;const qs=new URLSearchParams({limit:S.size,offset:S.page*S.size,order:ord});if(S.q)qs.set('search',S.q);applyFilterParams(qs);
- let d;try{d=await api('GET','/api/'+m.route+'?'+qs)}catch(e){toast(e.message,1);return}
  const cols=[{name:'id',type:'int'},...m.fields];
  $('#th').replaceChildren(el('tr',{},cols.map(c=>el('th',{title:c.computed?'Calculado: '+c.expr:null,style:c.computed?'cursor:default':null,onclick:c.computed?null:()=>{if(S.order===c.name)S.desc=!S.desc;else{S.order=c.name;S.desc=false}load()}},c.name+(c.computed?' ƒ':'')+(S.order===c.name?(S.desc?' ▼':' ▲'):''))),el('th',{})));
+ let d;try{d=await api('GET','/api/'+m.route+'?'+qs)}catch(e){$('#tb').replaceChildren();$('#emp').replaceChildren(el('div',{class:'empty'},el('b',{},'No se pudo cargar '+m.name),e.message));toast(e.message,1);return}
  $('#tb').replaceChildren(...d.data.map(r=>el('tr',{},cols.map(c=>el('td',{},cell(c,r[c.name]))),el('td',{class:'act'},...relBtns(r),...transBtns(r),can('update')?el('button',{class:'gh sm',onclick:()=>form(r)},'Editar'):null,can('delete')?el('button',{class:'dn sm',onclick:()=>del(r)},'Borrar'):null))));
  $('#emp').replaceChildren(d.data.length?'':el('div',{class:'empty'},el('b',{},S.q||activeFilterCount()?'Sin resultados':'Aún no hay datos'),S.q||activeFilterCount()?'Prueba ajustando la búsqueda o los filtros.':'Pulsa “+ Nuevo” para crear el primer registro de '+m.name+'.'));
  const pages=Math.max(1,Math.ceil(d.total/S.size));$('#cnt').textContent=d.total+' registro'+(d.total===1?'':'s');$('#pg').textContent='Página '+(S.page+1)+' de '+pages;
@@ -141,14 +168,14 @@ function input(f,v){const id='f_'+f.name;if(f.type==='bool')return el('input',{t
  const a={id,name:f.name,value:v==null?(v===undefined&&f.default!==undefined?f.default:''):v};
  if(f.type==='int'||f.type==='decimal'){a.type='number';a.step=f.type==='int'?'1':'any';if(f.min!==undefined)a.min=f.min;if(f.max!==undefined)a.max=f.max}else if(f.type==='date'||f.type==='datetime'){a.type=f.type==='date'?'date':'datetime-local';if(typeof a.value==='string')a.value=a.value.slice(0,f.type==='date'?10:16)}else{a.type='text';if(f.maxlen)a.maxlength=f.maxlen}return el('input',a)}
 function hint(f){const h=[];if(f.required)h.push('obligatorio');if(f.unique)h.push('único');if(f.min!==undefined)h.push('mín '+f.min);if(f.max!==undefined)h.push('máx '+f.max);if(f.minlen)h.push('mín '+f.minlen+' car.');return h.length?el('small',{},' · '+h.join(' · ')):null}
-function form(row){const m=M(),dlg=$('#dlg'),frm=$('#frm');const errs={};
+function form(row){const m=M(),dlg=$('#dlg'),frm=$('#frm');const errs={};const fer=el('div',{class:'er'});
  const ef=m.fields.filter(f=>!f.computed);const fields=ef.map(f=>{const er=el('div',{class:'er'});errs[f.name]=er;const pre=(!row&&f.type==='ref'&&S.filters[f.name])?Number(S.filters[f.name]):undefined;return el('label',{class:'f',for:'f_'+f.name},el('span',{},f.name,hint(f)),input(f,row?row[f.name]:pre),er)});
- frm.replaceChildren(el('h2',{},(row?'Editar ':'Nuevo ')+m.name),...fields,el('div',{class:'row'},el('button',{type:'button',class:'gh',onclick:()=>dlg.close()},'Cancelar'),el('button',{type:'submit',class:'pr'},'Guardar')));
+ frm.replaceChildren(el('h2',{},(row?'Editar ':'Nuevo ')+m.name),...fields,fer,el('div',{class:'row'},el('button',{type:'button',class:'gh',onclick:()=>dlg.close()},'Cancelar'),el('button',{type:'submit',class:'pr'},'Guardar')));
  frm.onsubmit=async ev=>{ev.preventDefault();const body={};for(const f of ef){const i=frm.elements[f.name];if(f.type==='bool')body[f.name]=i.checked;else if(i.value===''){if(row||!f.required)body[f.name]=null;else if(!f.defaultSet){}}else body[f.name]=(f.type==='int'||f.type==='decimal'||f.type==='ref')?Number(i.value):i.value}
   for(const f of ef){if(body[f.name]===null&&f.required)delete body[f.name]}
-  Object.values(errs).forEach(e=>e.textContent='');
+  Object.values(errs).forEach(e=>e.textContent='');fer.textContent='';
   try{await api(row?'PUT':'POST','/api/'+m.route+(row?'/'+row.id:''),body);dlg.close();toast(row?'Cambios guardados':'Creado');load()}
-  catch(e){if(e.details&&e.details.length){e.details.forEach(d=>{if(errs[d.field])errs[d.field].textContent=d.message});if(!e.details.some(d=>errs[d.field]))toast(e.message,1)}else toast(e.message,1)}};
+  catch(e){if(e.details&&e.details.length){const unmapped=[];e.details.forEach(d=>{if(errs[d.field])errs[d.field].textContent=d.message;else unmapped.push(d.message)});if(unmapped.length){fer.textContent=unmapped.join(' · ');toast(unmapped[0],1)}else if(!e.details.some(d=>errs[d.field])){fer.textContent=e.message;toast(e.message,1)}}else{fer.textContent=e.message;toast(e.message,1)}}};
  dlg.showModal();const first=frm.querySelector('input');if(first)first.focus()}
 async function del(r){if(!confirm('¿Borrar el registro #'+r.id+'?'))return;try{await api('DELETE','/api/'+M().route+'/'+r.id);toast('Eliminado');if(S.page>0&&$('#tb').children.length===1)S.page--;load()}catch(e){toast(e.message,1)}}
 async function showSummary(){const m=M(),dlg=$('#sumdlg'),frm=$('#sumfrm');const stored=m.fields.filter(f=>!f.computed);

@@ -110,8 +110,8 @@ inline bool httpPostJson(const std::string& url, const std::string& apiKey, cons
     if (!apiKey.empty()) f << "Authorization: Bearer " << apiKey << "\n";
   }
   std::string cmd = "curl -sS --max-time 60 -X POST"
-                    " -H @" + shellArg(hdrFile.string()) +
-                    " --data-binary @" + shellArg(reqFile.string()) +
+                    " -H " + shellArg("@" + hdrFile.string()) +
+                    " --data-binary " + shellArg("@" + reqFile.string()) +
                     " -o " + shellArg(outFile.string()) +
                     " -w \"%{http_code}\" " + shellArg(url);
 #ifdef _WIN32

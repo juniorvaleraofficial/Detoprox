@@ -27,7 +27,7 @@ struct RuleError : std::runtime_error {
   RuleError(const std::string& m, const std::string& f, int i = -1) : std::runtime_error(m), field(f), index(i) {}
 };
 
-struct UserRow { std::string name, role, created; bool hasPassword = false; };
+struct UserRow { std::string name, role, created; bool hasPassword = false; long long tokenExpires = 0; };
 struct UserAuth { std::string name, role, salt, hash; unsigned iter = 0; };   // datos para comprobar una contraseña
 
 // Valor a enlazar en una consulta.
@@ -75,16 +75,20 @@ class Database {
     exec("PRAGMA foreign_keys=ON");
     // Usuarios con rol. Solo se guarda el hash SHA-256 del token (nunca el token).
     exec("CREATE TABLE IF NOT EXISTS _dpx_users (name TEXT PRIMARY KEY, role TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL, "
-         "pass_salt TEXT, pass_hash TEXT, pass_iter INTEGER)");
-    {  // bases de datos de la 0.9: añade las columnas de contraseña
+         "pass_salt TEXT, pass_hash TEXT, pass_iter INTEGER, token_expires INTEGER)");
+    {  // migración aditiva desde 0.9 / 0.10: añade columnas de contraseña y caducidad del token
       auto have = columns("_dpx_users");
-      for (const char* col : {"pass_salt TEXT", "pass_hash TEXT", "pass_iter INTEGER"}) {
+      for (const char* col : {"pass_salt TEXT", "pass_hash TEXT", "pass_iter INTEGER", "token_expires INTEGER"}) {
         std::string n = std::string(col).substr(0, std::string(col).find(' '));
         if (std::find(have.begin(), have.end(), n) == have.end()) exec(std::string("ALTER TABLE _dpx_users ADD COLUMN ") + col);
       }
     }
     // Sesiones de inicio de sesión: solo el hash del token y cuándo caduca (segundos Unix).
     exec("CREATE TABLE IF NOT EXISTS _dpx_sessions (token_hash TEXT PRIMARY KEY, user TEXT NOT NULL, expires INTEGER NOT NULL)");
+    // Registro persistente de auditoría (sin contraseñas ni tokens).
+    exec("CREATE TABLE IF NOT EXISTS _dpx_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT NOT NULL, role TEXT NOT NULL, "
+         "ip TEXT NOT NULL, action TEXT NOT NULL, resource TEXT NOT NULL, record_id INTEGER, detail TEXT)");
+    exec("CREATE INDEX IF NOT EXISTS ix_dpx_audit_ts ON _dpx_audit(id DESC)");
   }
   ~Database() { if (db_) sqlite3_close(db_); }
   Database(const Database&) = delete;
@@ -246,22 +250,22 @@ class Database {
   }
 
   // ---------------- usuarios ----------------
-  bool addUser(const std::string& name, const std::string& role, const std::string& hash) {
+  bool addUser(const std::string& name, const std::string& role, const std::string& hash, long long tokenExpires = 0) {
     std::lock_guard<std::mutex> g(mu_);
     {
       Stmt chk(db_, "SELECT 1 FROM _dpx_users WHERE name=?");
       bind(chk, {Param::Txt(name)});
       if (chk.step() == SQLITE_ROW) return false;
     }
-    Stmt st(db_, "INSERT INTO _dpx_users (name, role, token_hash, created) VALUES (?, ?, ?, datetime('now'))");
-    bind(st, {Param::Txt(name), Param::Txt(role), Param::Txt(hash)});
+    Stmt st(db_, "INSERT INTO _dpx_users (name, role, token_hash, created, token_expires) VALUES (?, ?, ?, datetime('now'), ?)");
+    bind(st, {Param::Txt(name), Param::Txt(role), Param::Txt(hash), tokenExpires > 0 ? Param::Int(tokenExpires) : Param::Null()});
     st.stepDone();
     return true;
   }
-  bool setUserToken(const std::string& name, const std::string& hash) {
+  bool setUserToken(const std::string& name, const std::string& hash, long long tokenExpires = 0) {
     std::lock_guard<std::mutex> g(mu_);
-    Stmt st(db_, "UPDATE _dpx_users SET token_hash=? WHERE name=?");
-    bind(st, {Param::Txt(hash), Param::Txt(name)});
+    Stmt st(db_, "UPDATE _dpx_users SET token_hash=?, token_expires=? WHERE name=?");
+    bind(st, {Param::Txt(hash), tokenExpires > 0 ? Param::Int(tokenExpires) : Param::Null(), Param::Txt(name)});
     st.stepDone();
     return sqlite3_changes(db_) > 0;
   }
@@ -280,22 +284,87 @@ class Database {
   std::vector<UserRow> listUsers() {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<UserRow> out;
-    Stmt st(db_, "SELECT name, role, created, pass_hash IS NOT NULL FROM _dpx_users ORDER BY name");
+    Stmt st(db_, "SELECT name, role, created, pass_hash IS NOT NULL, token_expires FROM _dpx_users ORDER BY name");
     while (st.step() == SQLITE_ROW) {
       UserRow u{(const char*)sqlite3_column_text(st.s, 0), (const char*)sqlite3_column_text(st.s, 1), (const char*)sqlite3_column_text(st.s, 2)};
       u.hasPassword = sqlite3_column_int64(st.s, 3) != 0;
+      u.tokenExpires = sqlite3_column_type(st.s, 4) == SQLITE_NULL ? 0 : sqlite3_column_int64(st.s, 4);
       out.push_back(u);
     }
     return out;
   }
-  bool userByHash(const std::string& hash, std::string& name, std::string& role) {
+  bool userByHash(const std::string& hash, std::string& name, std::string& role, long long now = 0) {
     std::lock_guard<std::mutex> g(mu_);
-    Stmt st(db_, "SELECT name, role FROM _dpx_users WHERE token_hash=?");
-    bind(st, {Param::Txt(hash)});
+    Stmt st(db_, now > 0
+                     ? "SELECT name, role FROM _dpx_users WHERE token_hash=? AND (token_expires IS NULL OR token_expires > ?)"
+                     : "SELECT name, role FROM _dpx_users WHERE token_hash=?");
+    if (now > 0) bind(st, {Param::Txt(hash), Param::Int(now)});
+    else bind(st, {Param::Txt(hash)});
     if (st.step() != SQLITE_ROW) return false;
     name = (const char*)sqlite3_column_text(st.s, 0);
     role = (const char*)sqlite3_column_text(st.s, 1);
     return true;
+  }
+
+  // ---------------- auditoría persistente ----------------
+  void logAudit(const std::string& actor, const std::string& role, const std::string& ip,
+                const std::string& action, const std::string& resource, long long recordId, const std::string& detail) {
+    std::lock_guard<std::mutex> g(mu_);
+    std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    dpxGmtime(&t, &tm);
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    Stmt st(db_, "INSERT INTO _dpx_audit (ts, actor, role, ip, action, resource, record_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    bind(st, {Param::Txt(buf), Param::Txt(actor), Param::Txt(role), Param::Txt(ip),
+              Param::Txt(action), Param::Txt(resource), recordId > 0 ? Param::Int(recordId) : Param::Null(), Param::Txt(detail)});
+    st.stepDone();
+  }
+
+  Json listAudit(long limit, long offset, const std::string& actor = "", const std::string& action = "", const std::string& resource = "") {
+    std::lock_guard<std::mutex> g(mu_);
+    std::string where;
+    std::vector<Param> ps;
+    auto addF = [&](const char* col, const std::string& val) {
+      if (val.empty()) return;
+      where += where.empty() ? " WHERE " : " AND ";
+      where += std::string(col) + " = ?";
+      ps.push_back(Param::Txt(val));
+    };
+    addF("actor", actor);
+    addF("action", action);
+    addF("resource", resource);
+    long long total = 0;
+    {
+      Stmt st(db_, "SELECT COUNT(*) FROM _dpx_audit" + where);
+      bind(st, ps);
+      if (st.step() == SQLITE_ROW) total = sqlite3_column_int64(st.s, 0);
+    }
+    std::vector<Param> p2 = ps;
+    p2.push_back(Param::Int(limit));
+    p2.push_back(Param::Int(offset));
+    Stmt st(db_, "SELECT id, ts, actor, role, ip, action, resource, record_id, detail FROM _dpx_audit" + where + " ORDER BY id DESC LIMIT ? OFFSET ?");
+    bind(st, p2);
+    Json data = Json::arr();
+    while (st.step() == SQLITE_ROW) {
+      Json r = Json::obj();
+      r.set("id", Json::num((double)sqlite3_column_int64(st.s, 0)));
+      r.set("ts", Json::str((const char*)sqlite3_column_text(st.s, 1)));
+      r.set("actor", Json::str((const char*)sqlite3_column_text(st.s, 2)));
+      r.set("role", Json::str((const char*)sqlite3_column_text(st.s, 3)));
+      r.set("ip", Json::str((const char*)sqlite3_column_text(st.s, 4)));
+      r.set("action", Json::str((const char*)sqlite3_column_text(st.s, 5)));
+      r.set("resource", Json::str((const char*)sqlite3_column_text(st.s, 6)));
+      r.set("record_id", sqlite3_column_type(st.s, 7) == SQLITE_NULL ? Json::null() : Json::num((double)sqlite3_column_int64(st.s, 7)));
+      r.set("detail", sqlite3_column_type(st.s, 8) == SQLITE_NULL ? Json::str("") : Json::str((const char*)sqlite3_column_text(st.s, 8)));
+      data.push(std::move(r));
+    }
+    Json out = Json::obj();
+    out.set("data", std::move(data));
+    out.set("total", Json::num((double)total));
+    out.set("limit", Json::num((double)limit));
+    out.set("offset", Json::num((double)offset));
+    return out;
   }
   // Copia consistente de toda la base de datos a `dest` (que no debe existir). Es seguro hacerlo con el servidor en marcha.
   void backupTo(const std::string& dest) {

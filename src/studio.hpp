@@ -13,7 +13,7 @@ static const char* STUDIO_HTML = R"DPXSTUDIO(<!doctype html>
 body{display:flex;flex-direction:column}
 header{display:flex;align-items:center;gap:10px;padding:10px 16px;background:linear-gradient(120deg,var(--ac),var(--ac2));color:#fff;flex-shrink:0;flex-wrap:wrap}
 header h1{margin:0;font-size:16px;font-weight:700;letter-spacing:.2px}header .sp{flex:1}
-header .pill{font-size:12px;padding:3px 10px;border-radius:999px;background:rgba(255,255,255,.18)}
+header .pill{font-size:12px;padding:3px 10px;border-radius:999px;background:rgba(255,255,255,.18);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 header button,header a{color:#fff;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.32);border-radius:8px;padding:5px 11px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;text-decoration:none}
 header button:hover,header a:hover{background:rgba(255,255,255,.24)}
 header button.save{background:#fff;color:var(--ac);border-color:#fff}
@@ -153,7 +153,7 @@ function applyFix(d){const ed=$('#ed'),lines=ed.value.split('\n'),li=Math.max(0,
  const ln=lines[li],m=/^[A-Za-z_]\w*/.exec(ln.slice(ci));if(!m)return;lines[li]=ln.slice(0,ci)+d.suggestion+ln.slice(ci+m[0].length);ed.value=lines.join('\n');syncGutter();checkSource()}
 async function loadSource(){const r=await sFetch('GET','/_studio/source');const j=await r.json().catch(()=>({}));
  if(!r.ok){toast((j.error&&j.error.message)||('Error '+r.status),1);return}
- $('#fname').textContent=j.file||'app.dpx';$('#ed').value=j.source||'';S.saved=j.source||'';syncGutter();checkSource()}
+ const fp=j.file||'app.dpx';$('#fname').textContent=fp.split(/[\\/]/).pop()||fp;$('#fname').title=fp;$('#ed').value=j.source||'';S.saved=j.source||'';syncGutter();checkSource()}
 async function loadSchema(){try{const r=await sFetch('GET','/_schema');if(!r.ok)return;S.schema=await r.json();S.ver=S.schema.version;$('#ver').textContent='v'+S.ver;renderDesign()}catch(e){}}
 async function saveSource(overrideText){const src=overrideText!==undefined?overrideText:$('#ed').value;
  const r=await sFetch('POST','/_studio/save',{source:src});const j=await r.json().catch(()=>({}));

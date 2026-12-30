@@ -632,6 +632,35 @@ export class DetoproxClient {
     return this.request<Me>("GET", "/_me");
   }
 
+  /** Inicia sesión con usuario y contraseña y guarda el token de sesión en el cliente. */
+  async login(user: string, password: string): Promise<{ token: string; expires: number; name: string; role: string }> {
+    const res = await this.request<{ token: string; expires: number; name: string; role: string }>("POST", "/_login", { user, password });
+    this.token = res.token;
+    return res;
+  }
+
+  /** Cierra la sesión actual y limpia el token local. */
+  async logout(): Promise<void> {
+    try { await this.request<void>("POST", "/_logout"); }
+    finally { this.token = ""; }
+  }
+
+  /** Cambia la contraseña del usuario actual y renueva el token de sesión. */
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ token: string; expires: number; name: string; role: string }> {
+    const res = await this.request<{ token: string; expires: number; name: string; role: string }>("POST", "/_password", { currentPassword, newPassword });
+    this.token = res.token;
+    return res;
+  }
+
+  /** Consulta el registro persistente de auditoría (solo admin cuando hay autenticación). */
+  audit(params: { limit?: number; offset?: number; actor?: string; action?: string; resource?: string } = {}): Promise<Page<{ id: number; ts: string; actor: string; role: string; ip: string; action: string; resource: string; record_id: number | null; detail: string }>> {
+    const qs = Object.entries(params)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(String(v)))
+      .join("&");
+    return this.request("GET", "/api/_audit" + (qs ? "?" + qs : ""));
+  }
+
   async request<T = any>(method: string, path: string, body?: any, contentType?: string): Promise<T> {
     const res = await fetch(this.baseUrl + path, {
       method,

@@ -1,0 +1,70 @@
+# Clínica médica: médicos, pacientes y citas con roles, flujo de estados y prevención de solapes.
+#
+#   dpx users add ana examples/clinica.dpx --role admision --password
+#   dpx users add doc examples/clinica.dpx --role medico --password
+#   dpx users add dir examples/clinica.dpx --role direccion --password
+#   dpx run examples/clinica.dpx --backup-every 24
+app Clinica
+db "clinica.db"
+
+roles admision, medico, direccion
+
+model Medico {
+  nombre:       text required minlen(3)
+  especialidad: text required
+  colegiado:    text unique
+  activo:       bool default true
+
+  access {
+    read   any
+    create direccion
+    update direccion
+    delete direccion
+  }
+}
+
+model Paciente {
+  nombre:     text required minlen(3)
+  documento:  text unique
+  telefono:   text
+  nacimiento: date
+  alergias:   text
+  ficha:      text = trim(coalesce(alergias, "Sin alergias registradas"))
+
+  access {
+    read   admision, medico, direccion
+    create admision, direccion
+    update admision, medico, direccion
+    delete direccion
+  }
+}
+
+model Cita {
+  paciente:     ref Paciente required on_delete restrict
+  medico:       ref Medico required on_delete restrict
+  inicio:       datetime required
+  fin:          datetime required check fin > inicio message "la hora de fin debe ser posterior al inicio"
+  motivo:       text required minlen(3)
+  estado:       enum("agendada", "confirmada", "en_consulta", "atendida", "cancelada") default "agendada"
+  atendida_en:  text
+  notas_medicas: text
+
+  flow estado {
+    agendada    -> confirmada, cancelada
+    confirmada  -> en_consulta, cancelada
+    en_consulta -> atendida
+    on atendida set atendida_en = now()
+  }
+
+  no_overlap inicio, fin per medico ignoring estado cancelada message "el médico ya tiene otra cita en ese horario"
+
+  access {
+    read   admision, medico, direccion
+    create admision, direccion
+    update admision, medico, direccion
+    delete direccion
+    enter  en_consulta medico, direccion
+    enter  atendida    medico, direccion
+    enter  cancelada   admision, direccion
+  }
+}

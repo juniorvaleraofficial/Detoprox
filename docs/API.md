@@ -117,6 +117,15 @@ Un `no_overlap` incumplido devuelve `422 validation` con `details: [{"field": "<
 
 Las respuestas incluyen los campos calculados (en el orden declarado, después de los guardados). Enviarlos da `422`; ordenar o filtrar por ellos da `400`. Las reglas `check` incumplidas devuelven `422 validation` con un elemento en `details` por regla (`field` vacío si es una regla del modelo).
 
+## Rutas anidadas (`1.0`)
+
+`GET /api/<padre>/<id>/<hijo>[?via=<campo>]` lista los registros hijos que referencian al registro padre (soporta paginación, `search`, `order`, filtros y `format=csv`). Si el hijo tiene más de una relación `ref` hacia el padre, indica `?via=<campo>`. Exige permiso `read` tanto en el padre como en el hijo.
+
+## Cambio de contraseña y auditoría (`1.0`)
+
+- **`POST /_password`** (requiere sesión de usuario): `{"currentPassword": "…", "newPassword": "…"}`. Revoca sesiones previas y devuelve una sesión nueva `{token, expires, name, role}`.
+- **`GET /api/_audit`** (`?limit=50&offset=0&actor=…&action=…&resource=…`): lista el registro persistente de auditoría (solo `admin` cuando hay autenticación activa).
+
 ## Seguridad
 
-Autenticación opcional por token compartido (ver arriba). CORS abierto (`*`) para facilitar el desarrollo. Por defecto solo escucha en `127.0.0.1`; `--host 0.0.0.0` lo expone a tu red y el servidor lo advierte al arrancar.
+Autenticación por contraseñas (PBKDF2), sesiones con caducidad (`--session-hours`), tokens de API con caducidad opcional (`--expires-days`), `--trust-proxy` para límite de intentos e IP de auditoría detrás de proxy inverso, `--private-schema` para proteger `/_schema`, `/openapi.json` y `/client.ts`, y `--cors <origen>` para restringir CORS (con `Vary: Origin`). Por defecto escucha solo en `127.0.0.1`. Ver [SECURITY](../SECURITY.md) y [DEPLOY](DEPLOY.md).

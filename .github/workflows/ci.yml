@@ -53,6 +53,7 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-sqlite3
             mingw-w64-x86_64-python
+            mingw-w64-x86_64-curl
 
       - name: Compilar (Windows nativo)
         run: |
@@ -64,6 +65,7 @@ jobs:
       - name: Pruebas (Windows nativo)
         env:
           PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
         run: |
           ./build/test_core.exe
           python3 tests/e2e.py build/dpx.exe

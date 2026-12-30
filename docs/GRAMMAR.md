@@ -95,7 +95,12 @@ comentario  = ( "#" | "//" ) { cualquiera } fin_de_línea ; (* se ignora *)
 | las expresiones se comprueban por tipos (número, texto, verdadero/falso) | «no se puede comparar número con texto», «'+' necesita dos números o dos textos»… |
 | una regla `check` debe dar verdadero/falso; un calculado, el tipo de su campo | «una regla 'check' debe dar verdadero/falso», «la expresión de 'x' da texto pero el campo es decimal» |
 | funciones: nombre y número de argumentos válidos | «función desconocida 'x'», «'round' espera 1 o 2 argumento(s)» |
+| `on_delete restrict \| cascade \| set_null`: solo aplica a `ref` y `set_null` no se combina con `required` | «solo aplica a campos 'ref'» / «no puede combinarse» |
 | `and`, `or`, `not`, `true`, `false`, `null` no pueden ser nombres de campo | «es una palabra reservada» |
+
+## Funciones integradas
+
+`len(s)`, `lower(s)`, `upper(s)`, `trim(s)`, `contains(s, sub)`, `startswith(s, p)`, `endswith(s, suf)`, `abs(x)`, `round(x[, dec])`, `min(a, b)`, `max(a, b)`, `if(cond, a, b)`, `coalesce(val, respaldo)`, `today()`, `now()`, `days_between(f1, f2)`.
 
 ## Formatos
 
@@ -105,4 +110,4 @@ comentario  = ( "#" | "//" ) { cualquiera } fin_de_línea ; (* se ignora *)
 
 ## Compatibilidad
 
-Hasta la 1.0 la gramática puede cambiar, pero **cada cambio incompatible se anuncia en el `CHANGELOG`** y, cuando es posible, se mantiene un alias temporal (como `.dtp` → `.dpx`). Desde la 1.0 se versionará con promesa de compatibilidad.
+A partir de Detoprox `1.0.0`, la gramática sigue versionado semántico con compatibilidad retroactiva dentro de la rama `1.x`. Cualquier cambio se registra en el [CHANGELOG](../CHANGELOG.md).

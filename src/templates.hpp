@@ -4,6 +4,77 @@
 namespace dpx {
 struct Template { const char* name; const char* body; };
 static const Template TEMPLATES[] = {
+  {"clinica", R"DTP(# Clínica médica: médicos, pacientes y citas con roles, flujo de estados y prevención de solapes.
+#
+#   dpx users add ana examples/clinica.dpx --role admision --password
+#   dpx users add doc examples/clinica.dpx --role medico --password
+#   dpx users add dir examples/clinica.dpx --role direccion --password
+#   dpx run examples/clinica.dpx --backup-every 24
+app Clinica
+db "clinica.db"
+
+roles admision, medico, direccion
+
+model Medico {
+  nombre:       text required minlen(3)
+  especialidad: text required
+  colegiado:    text unique
+  activo:       bool default true
+
+  access {
+    read   any
+    create direccion
+    update direccion
+    delete direccion
+  }
+}
+
+model Paciente {
+  nombre:     text required minlen(3)
+  documento:  text unique
+  telefono:   text
+  nacimiento: date
+  alergias:   text
+  ficha:      text = trim(coalesce(alergias, "Sin alergias registradas"))
+
+  access {
+    read   admision, medico, direccion
+    create admision, direccion
+    update admision, medico, direccion
+    delete direccion
+  }
+}
+
+model Cita {
+  paciente:     ref Paciente required on_delete restrict
+  medico:       ref Medico required on_delete restrict
+  inicio:       datetime required
+  fin:          datetime required check fin > inicio message "la hora de fin debe ser posterior al inicio"
+  motivo:       text required minlen(3)
+  estado:       enum("agendada", "confirmada", "en_consulta", "atendida", "cancelada") default "agendada"
+  atendida_en:  text
+  notas_medicas: text
+
+  flow estado {
+    agendada    -> confirmada, cancelada
+    confirmada  -> en_consulta, cancelada
+    en_consulta -> atendida
+    on atendida set atendida_en = now()
+  }
+
+  no_overlap inicio, fin per medico ignoring estado cancelada message "el médico ya tiene otra cita en ese horario"
+
+  access {
+    read   admision, medico, direccion
+    create admision, direccion
+    update admision, medico, direccion
+    delete direccion
+    enter  en_consulta medico, direccion
+    enter  atendida    medico, direccion
+    enter  cancelada   admision, direccion
+  }
+}
+)DTP"},
   {"contactos", R"DTP(# Agenda de contactos.
 app Agenda
 db "agenda.db"
@@ -14,6 +85,77 @@ model Contacto {
   email:    text unique
   empresa:  text
   favorito: bool default false
+}
+)DTP"},
+  {"facturacion", R"DTP(# Facturación PYME y CRM: clientes, facturas y líneas de detalle con borrado en cascada, impuestos y roles.
+#
+#   dpx users add vta examples/facturacion.dpx --role ventas --password
+#   dpx users add con examples/facturacion.dpx --role contabilidad --password
+#   dpx users add ger examples/facturacion.dpx --role gerencia --password
+#   dpx studio examples/facturacion.dpx --backup-every 24
+app Facturacion
+db "facturacion.db"
+
+roles ventas, contabilidad, gerencia
+
+model Cliente {
+  nombre:    text required minlen(2)
+  rnc:       text unique
+  email:     text unique
+  telefono:  text
+  activo:    bool default true
+  etiqueta:  text = trim(coalesce(rnc, "Consumidor final"))
+
+  access {
+    read   any
+    create ventas, gerencia
+    update ventas, gerencia
+    delete gerencia
+  }
+}
+
+model Factura {
+  cliente:     ref Cliente required on_delete restrict
+  numero:      text required unique
+  emitida:     date required
+  vence:       date required check vence >= emitida message "el vencimiento no puede ser anterior a la emisión"
+  plazo_dias:  int = days_between(emitida, vence)
+  subtotal:    decimal required min(0)
+  impuesto_pct: decimal default 18 min(0) max(30)
+  impuesto:    decimal = round(subtotal * impuesto_pct / 100, 2)
+  total:       decimal = round(subtotal + impuesto, 2)
+  estado:      enum("borrador", "emitida", "pagada", "anulada") default "borrador"
+  pagada_en:   date
+
+  flow estado {
+    borrador -> emitida, anulada
+    emitida  -> pagada, anulada
+    on pagada set pagada_en = today()
+  }
+
+  access {
+    read   any
+    create ventas, contabilidad, gerencia
+    update ventas, contabilidad, gerencia
+    delete gerencia
+    enter  pagada  contabilidad, gerencia
+    enter  anulada gerencia
+  }
+}
+
+model Linea {
+  factura:     ref Factura required on_delete cascade
+  descripcion: text required minlen(2)
+  cantidad:    int default 1 min(1)
+  precio:      decimal required min(0)
+  importe:     decimal = round(cantidad * precio, 2)
+
+  access {
+    read   any
+    create ventas, contabilidad, gerencia
+    update ventas, contabilidad, gerencia
+    delete ventas, gerencia
+  }
 }
 )DTP"},
   {"hotel", R"DTP(# Hotel: habitaciones, reservas y limpieza, con roles y permisos.

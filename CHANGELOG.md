@@ -1,5 +1,38 @@
 # Cambios
 
+## 1.0.0 — listo para producción
+
+Tema: seguridad operacional, auditoría persistente, SDK TypeScript completo y plantillas empresariales reales.
+
+### Añadido
+- **Auditoría persistente (`_dpx_audit`):** registra `login`, `login_failed`, `logout`, `password_change`, `create`, `update`, `transition`, `delete` e `import` (nunca contraseñas ni tokens). Consultable vía `GET /api/_audit` (solo `admin` cuando hay auth), CLI `dpx audit` y modal **Auditoría** en el panel.
+- **Límite de intentos compatible con proxy (`--trust-proxy` / `DPX_TRUST_PROXY=1`):** usa el primer valor de `X-Forwarded-For` o `X-Real-IP` únicamente cuando se habilita; sin el flag ignora esas cabeceras para evitar suplantación.
+- **Caducidad de tokens de API (`--expires-days N`):** en `dpx users add` y `dpx users token`; `dpx users list` añade la columna `CADUCA` (`nunca`, fecha o `EXPIRADO`).
+- **Cambio de contraseña de autoservicio (`POST /_password`):** verifica la contraseña actual en tiempo constante, cierra sesiones anteriores, devuelve una sesión nueva y añade el botón **Contraseña** al panel.
+- **Esquema privado y CORS configurable:** `--private-schema` (`DPX_PRIVATE_SCHEMA=1`) protege `/_schema`, `/openapi.json` y `/client.ts`; `--cors <origen>` (`DPX_CORS`) restringe CORS y añade `Vary: Origin`.
+- **SDK TypeScript completo:** añade `login()`, `logout()`, `changePassword()`, `audit()` y `listRelated()`, verificado con Node 22 (`--experimental-strip-types`) junto a `clients/typescript/hooks.ts`.
+- **Plantillas empresariales reales:** `examples/clinica.dpx` y `examples/facturacion.dpx`.
+
+## 0.12.0 — Detoprox Studio, LSP, formateador e IA integrada
+
+### Añadido
+- **Detoprox Studio (`dpx studio` / `dpx run --studio`):** IDE web en `/studio` con editor de código y diagnósticos en vivo con corrección rápida, diseñador visual de modelos/relaciones/flujos/permisos, asistente IA y vista previa en vivo (`App`, `Docs`, `OpenAPI`, `Cliente TS`). Protegido con cabecera CSRF `X-DPX-Studio: 1` y rol `admin` cuando hay auth.
+- **Servidor de lenguaje (`dpx lsp`):** JSON-RPC 2.0 sobre stdio con diagnósticos, autocompletado, hover, ir a definición y formateo.
+- **Formateador canónico (`dpx fmt [--write|--check]`):** preserva comentarios iniciales y valida round-trip con `dpx::parse`.
+- **Asistente IA (`dpx ask "<desc>" [-o out.dpx] [--from base.dpx]`):** compatible con APIs OpenAI Chat Completions (`DPX_AI_KEY`, `DPX_AI_URL`, `DPX_AI_MODEL`), con hasta 3 reintentos autocorrectivos guiados por el error exacto del parser.
+- **Extensión de VS Code `1.0.0`:** comando `detoprox.studio`, soporte de `on_delete`, funciones `v0.11` y snippet `refcascade`.
+
+## 0.11.0 — relaciones, rutas anidadas, Windows nativo y despliegue
+
+### Añadido
+- **Portabilidad Windows nativa (`src/platform.hpp`, `src/rand.hpp`):** Winsock, `BCryptGenRandom`, `gmtime_s`/`localtime_s`, consola sin eco, enlace en `CMakeLists.txt` y matriz de CI/Release para Linux, macOS y Windows (MSYS2 MinGW64).
+- **Políticas `on_delete restrict | cascade | set_null`** en campos `ref`, aplicadas transaccionalmente en SQLite con protección ante ciclos y rollback atómico.
+- **Rutas anidadas:** `GET /api/<padre>/<id>/<hijo>[?via=<campo>]`, con metadatos `children` en `/_schema` y documentación OpenAPI.
+- **Nuevas funciones de expresión:** `now()`, `days_between(a, b)`, `coalesce(a, b)` (evaluación perezosa), `trim(s)` y `endswith(s, sufijo)`.
+- **Panel web:** barra de **Filtros** por campo (compartida con Resumen y CSV), botones de navegación a registros relacionados, prellenado en `+ Nuevo`, vista imprimible (`Imprimir` + `@media print`) y aviso de recarga corregido a `.dpx`.
+- **Despliegue:** `Dockerfile` multi-etapa no-root, `.dockerignore`, `deploy/docker-compose.yml`, `deploy/Caddyfile`, `deploy/nginx.conf`, `deploy/detoprox.service` y `docs/DEPLOY.md`.
+- **HTTP:** textos de estado reales para `401 Unauthorized`, `403 Forbidden` y `429 Too Many Requests`, y cabeceras `X-Frame-Options: SAMEORIGIN` y `Referrer-Policy: same-origin`.
+
 ## 0.10.0 — uso real
 
 Tema: lo que hace falta para que alguien que **no programa** pueda usarlo a diario.
