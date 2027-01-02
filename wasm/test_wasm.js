@@ -14,9 +14,9 @@ const createDetoproxWasm = require(path.resolve(__dirname, "../build/wasm/dpx_pl
   const call = (req) => JSON.parse(simReq(JSON.stringify(req)));
 
   // 1. Versión y plantillas
-  assert.equal(version(), "1.3.0");
+  assert.equal(version(), "1.3.1");
   const tplRes = JSON.parse(templates());
-  assert.equal(tplRes.version, "1.3.0");
+  assert.equal(tplRes.version, "1.3.1");
   assert.ok(tplRes.prompt.includes(".dpx"));
   assert.ok(tplRes.templates.length >= 10, `esperaba >= 10 plantillas, hay ${tplRes.templates.length}`);
   const crm = tplRes.templates.find((t) => t.name === "crm_v12");
@@ -107,9 +107,25 @@ const createDetoproxWasm = require(path.resolve(__dirname, "../build/wasm/dpx_pl
   assert.equal(c1After.body.num_ops, 3);
   assert.equal(c1After.body.total_monto, 8000);
 
-  const sumGer = call({ method: "GET", path: "/api/cuentas/summary", query: { group: "propietario", sum: "total_monto" }, user: "ger", role: "gerente" });
+  const sumGer = call({ method: "GET", path: "/api/cuentas/summary", query: { group: "propietario", sum: "num_ops,total_monto" }, user: "ger", role: "gerente" });
   assert.equal(sumGer.status, 200);
-  assert.equal(sumGer.body.total.sum.total_monto, 8000);
+  assert.equal(sumGer.body.group, "propietario");
+  assert.equal(sumGer.body.total.count, 2);
+  assert.equal(sumGer.body.total.sum_total_monto, 8000);
+  assert.equal(sumGer.body.total.sum_num_ops, 3);
+  const rowAna = sumGer.body.rows.find((r) => r.propietario === "ana");
+  const rowLuis = sumGer.body.rows.find((r) => r.propietario === "luis");
+  assert.ok(rowAna && rowAna.sum_total_monto === 8000 && rowAna.sum_num_ops === 3);
+  assert.ok(rowLuis && rowLuis.sum_total_monto === 0 && rowLuis.sum_num_ops === 0);
+
+  const sumGlobal = call({ method: "GET", path: "/api/cuentas/summary", query: { sum: "total_monto" }, user: "ger", role: "gerente" });
+  assert.equal(sumGlobal.status, 200);
+  assert.equal(sumGlobal.body.group, null);
+  assert.equal(sumGlobal.body.rows.length, 1);
+  assert.equal(sumGlobal.body.rows[0].sum_total_monto, 8000);
+
+  const sumBadOrd = call({ method: "GET", path: "/api/cuentas/summary", query: { order: "inexistente" }, user: "ger", role: "gerente" });
+  assert.equal(sumBadOrd.status, 400);
 
   // Ahora sí puede cerrar la cuenta
   const c1Close = call({ method: "PUT", path: `/api/cuentas/${c1.body.id}`, body: { estado: "cerrada" }, user: "ana", role: "vendedor" });
