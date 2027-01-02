@@ -24,6 +24,9 @@ test: build/dpx build/test_core
 templates:
 	python3 scripts/gen_templates.py
 
+wasm:
+	bash wasm/build_wasm.sh
+
 install: build/dpx
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 build/dpx $(DESTDIR)$(PREFIX)/bin/dpx
@@ -31,4 +34,4 @@ install: build/dpx
 clean:
 	rm -rf build
 
-.PHONY: all test templates install clean
+.PHONY: all test templates wasm install clean

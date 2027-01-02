@@ -1,24 +1,43 @@
-# Detoprox 1.0
+# Detoprox 1.3
 
 **Donde las ideas se convierten en sistemas.**
 
 Detoprox es una herramienta *spec-to-system* escrita en C++17 (con SQLite embebido y cero dependencias externas de runtime) que convierte un archivo declarativo `.dpx` en:
 
-- **API REST completa** (`/api/*`) con CRUD, paginación, búsqueda, filtros por campo, rutas anidadas (`/api/clientes/1/facturas`), resúmenes (`/summary`) y CSV import/export transaccional.
-- **Base de datos SQLite** con migración aditiva automática, WAL, `unique(a, b)`, `no_overlap` atómico y políticas `on_delete restrict | cascade | set_null` transaccionales.
-- **Panel web** (`/`) con filtros por campo, navegación de relaciones, botones de transición de estados, resumen con barras, vista imprimible (`@media print`), cambio de contraseña y auditoría.
+- **API REST completa** (`/api/*`) con CRUD, paginación, búsqueda, filtros por campo (`_gte`/`_lte`), ordenación y resúmenes (`/summary`) **incluyendo campos calculados**, rutas anidadas (`/api/clientes/1/facturas`) y CSV import/export transaccional.
+- **Base de datos SQLite** con migración aditiva automática, WAL, auto-índices en columnas `ref`, `unique(a, b)`, `no_overlap` atómico, reglas agregadas atómicas (`max_count`, `max_sum`) y políticas `on_delete restrict | cascade | set_null` transaccionales.
+- **Permisos por registro y flujos avanzados**: anotación `text owner`, permisos `read|update|delete own`, guardas `on [desde ->] estado require`, acciones `on ... set` y agregados entre modelos (`child_count`, `child_sum`).
+- **Panel web** (`/`) con filtros por campo (incluyendo `ƒ`), navegación de relaciones, botones de transición de estados, resumen con barras, vista imprimible (`@media print`), cambio de contraseña y auditoría.
 - **Detoprox Studio** (`/studio`) — IDE web integrado con editor de código, diagnósticos en vivo con corrección rápida, diseñador visual de modelos, asistente IA y vista previa en tiempo real.
+- **Playground WebAssembly y sitio de docs** — prueba Detoprox en el navegador sin instalar nada en [juniorvaleraofficial.github.io/Detoprox](https://juniorvaleraofficial.github.io/Detoprox/).
 - **Documentación OpenAPI 3.0** (`/openapi.json` y `/docs`) y **cliente TypeScript** (`/client.ts` + hooks de React en `clients/typescript/hooks.ts`).
-- **Herramientas de desarrollo**: servidor LSP nativo (`dpx lsp`), formateador canónico (`dpx fmt`), generador con IA (`dpx ask`), guía offline (`dpx prompt`) y extensión de VS Code `1.0.0`.
+- **Herramientas de desarrollo**: servidor LSP nativo (`dpx lsp`), formateador canónico (`dpx fmt`), generador con IA (`dpx ask`), guía offline (`dpx prompt`) y extensión de VS Code `1.3.0`.
 - **Seguridad y operación**: contraseñas PBKDF2-HMAC-SHA256 (120 000 iteraciones), sesiones con caducidad, tokens de API con caducidad opcional (`--expires-days`), límite de intentos compatible con proxy (`--trust-proxy`), auditoría persistente (`_dpx_audit` / `dpx audit`), esquema privado opcional (`--private-schema`), CORS configurable (`--cors`) y copias de seguridad en caliente (`dpx backup`).
 
 ## Inicio rápido
 
-### Compilar (Linux / macOS)
+### Instalación en 1 comando
+
+**Linux / macOS** (verifica SHA-256; añade `-s -- --with-vscode` para la extensión):
+
+```bash
+curl -fsSL https://juniorvaleraofficial.github.io/Detoprox/install.sh | sh
+```
+
+**Windows (PowerShell)** (verifica SHA-256, instala `dpx.exe` + DLLs UCRT64 y añade al `PATH`):
+
+```powershell
+irm https://juniorvaleraofficial.github.io/Detoprox/install.ps1 | iex
+```
+
+También hay manifiestos para **Homebrew** (`packaging/homebrew/detoprox.rb`) y **winget** (`packaging/winget/`) adjuntos en cada Release.
+
+### Compilar desde código (Linux / macOS)
 
 ```bash
 make          # compila build/dpx (solo requiere g++/clang++ C++17 y libsqlite3-dev)
 make test     # pruebas unitarias, E2E, Node 22 SDK TS y extensión de VS Code
+make wasm     # compila el módulo WebAssembly en build/wasm/ (requiere Emscripten)
 sudo make install
 ```
 

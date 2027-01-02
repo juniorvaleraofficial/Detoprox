@@ -6,7 +6,13 @@
 #include <iostream>
 #include <string>
 
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+  namespace dpx {
+  inline void dpxGmtime(const std::time_t* t, std::tm* out) { gmtime_r(t, out); }
+  inline void dpxLocaltime(const std::time_t* t, std::tm* out) { localtime_r(t, out); }
+  }  // namespace dpx
+
+#elif defined(_WIN32)
   #ifndef NOMINMAX
     #define NOMINMAX
   #endif

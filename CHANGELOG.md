@@ -1,5 +1,14 @@
 # Cambios
 
+## 1.3.0 — Playground WebAssembly, sitio de documentación e instaladores
+
+### Añadido
+- **Módulo WebAssembly (`wasm/`):** el compilador, formateador, generadores (esquema, OpenAPI, TypeScript) y un simulador completo en memoria (`owner`/`own`, `flow` con `set` y `require`, `max_count`/`max_sum`, `child_count`/`child_sum`, `on_delete`, filtros y resúmenes sobre calculados) compilados a WebAssembly con Emscripten `4.0.4` (`make wasm`, probado con `node wasm/test_wasm.js`).
+- **Sitio estático de documentación + Playground (`site/`, `scripts/build_site.py`, `.github/workflows/pages.yml`):** portada en español, documentación HTML con buscador, tabla de contenidos, botón Copiar y «Abrir en Playground ↗» en bloques `.dpx`, y Playground interactivo sin dependencias externas en GitHub Pages.
+- **Instaladores de 1 comando (`packaging/install.sh`, `packaging/install.ps1`):** descarga verificada por SHA-256 para Linux, macOS y Windows (incluyendo DLLs UCRT64 y actualización de `PATH`), con opción `--with-vscode` / `-WithVSCode`.
+- **Manifiestos Homebrew y winget (`scripts/gen_packaging.py`, `packaging/`):** generación automática de `detoprox.rb` y los 4 YAML de winget (schema `1.6.0`), adjuntos en cada Release mediante el nuevo job `build-manifests` de `release.yml`.
+- **Portabilidad:** soporte `#if defined(__EMSCRIPTEN__)` en `src/platform.hpp`; versión `1.3.0` en `src/version.hpp` y extensión de VS Code `1.3.0`.
+
 ## 1.2.0 — permisos por registro, condiciones en flujos y reglas agregadas
 
 ### Añadido

@@ -94,3 +94,23 @@ jobs:
           files: |
             detoprox-*.vsix
             detoprox-*.vsix.sha256
+
+  build-manifests:
+    needs: [build-unix, build-windows, build-vsix]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Descargar sumas SHA-256 y generar manifiestos Homebrew / winget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p sha_dir dist_manifests
+          gh release download "${GITHUB_REF_NAME}" -p "*.sha256" -D sha_dir
+          V="${GITHUB_REF_NAME#v}"
+          python3 scripts/gen_packaging.py --version "$V" --dir sha_dir --out-dir dist_manifests
+      - name: Publicar manifiestos en el release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist_manifests/homebrew/detoprox.rb
+            dist_manifests/winget/*.yaml

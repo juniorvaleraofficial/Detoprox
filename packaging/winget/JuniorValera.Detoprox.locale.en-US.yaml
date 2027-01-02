@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: JuniorValera.Detoprox
+PackageVersion: 1.2.0
+PackageLocale: en-US
+Publisher: Junior Valera
+PublisherUrl: https://github.com/juniorvaleraofficial
+PackageName: Detoprox
+PackageUrl: https://github.com/juniorvaleraofficial/Detoprox
+License: MIT
+LicenseUrl: https://github.com/juniorvaleraofficial/Detoprox/blob/main/LICENSE
+ShortDescription: Turn declarative .dpx specs into a REST API, SQLite DB, web panel, and Studio.
+Description: Detoprox is a C++17 spec-to-system tool with embedded SQLite that compiles a single .dpx file into a REST API, SQLite database, web admin UI, OpenAPI 3.0 docs, TypeScript client, LSP server, and Detoprox Studio.
+Tags:
+  - cli
+  - api
+  - rest
+  - sqlite
+  - dsl
+  - low-code
+ReleaseNotesUrl: https://github.com/juniorvaleraofficial/Detoprox/releases/tag/v1.2.0
+ManifestType: locale
+ManifestVersion: 1.6.0
