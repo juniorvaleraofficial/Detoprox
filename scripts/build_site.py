@@ -25,6 +25,7 @@ DOC_SOURCES = [
     ("ARCHITECTURE", "docs/ARCHITECTURE.md", "Arquitectura"),
     ("ESTADO", "docs/ESTADO.md", "Estado actual"),
     ("ROADMAP", "docs/ROADMAP.md", "Hoja de ruta"),
+    ("ESTRATEGIA", "docs/ESTRATEGIA.md", "Estrategia y evolución"),
     ("VISION_VS_ESTADO", "docs/VISION_VS_ESTADO.md", "Visión vs. estado"),
     ("CHANGELOG", "CHANGELOG.md", "Cambios (CHANGELOG)"),
 ]
