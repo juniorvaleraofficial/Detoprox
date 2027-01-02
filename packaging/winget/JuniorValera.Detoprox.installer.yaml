@@ -1,15 +1,15 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: JuniorValera.Detoprox
-PackageVersion: 1.2.0
+PackageVersion: 1.3.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-  - RelativeFilePath: dpx-v1.2.0-Windows-x86_64\dpx.exe
+  - RelativeFilePath: dpx-v1.3.0-Windows-x86_64\dpx.exe
     PortableCommandAlias: dpx
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/juniorvaleraofficial/Detoprox/releases/download/v1.2.0/dpx-v1.2.0-Windows-x86_64.zip
-    InstallerSha256: B29046DEE663E1996109CD189DCD79D9F1E62212F2724D2FC6FB479BA934F6EA
+    InstallerUrl: https://github.com/juniorvaleraofficial/Detoprox/releases/download/v1.3.0/dpx-v1.3.0-Windows-x86_64.zip
+    InstallerSha256: 043075C772D93A89665AE3D73F2E2BF8465DA4C68F2AFDC58B5F71821C0667ED
 ManifestType: installer
 ManifestVersion: 1.6.0

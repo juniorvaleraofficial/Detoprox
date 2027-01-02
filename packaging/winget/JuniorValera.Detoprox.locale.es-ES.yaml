@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: JuniorValera.Detoprox
-PackageVersion: 1.2.0
+PackageVersion: 1.3.0
 PackageLocale: es-ES
 Publisher: Junior Valera
 PublisherUrl: https://github.com/juniorvaleraofficial
@@ -18,6 +18,6 @@ Tags:
   - sqlite
   - dsl
   - low-code
-ReleaseNotesUrl: https://github.com/juniorvaleraofficial/Detoprox/releases/tag/v1.2.0
+ReleaseNotesUrl: https://github.com/juniorvaleraofficial/Detoprox/releases/tag/v1.3.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
