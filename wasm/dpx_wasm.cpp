@@ -792,7 +792,7 @@ struct SimState {
     }), selfRows.end());
   }
 
-  Json listRows(const Model& m, const Json* q, const std::vector<std::pair<const Field*, std::pair<std::string, std::string>>>& extraFilters) const {
+  Json listRows(const Model& m, const Json* q, const std::vector<std::pair<const Field*, std::pair<std::string, std::string>>>& extraFilters, bool unpaged = false) const {
     // Parsear filtros de query
     std::vector<std::pair<const Field*, std::pair<std::string, std::string>>> filters = extraFilters;
     std::string search, orderField = "id";
@@ -864,15 +864,15 @@ struct SimState {
     });
 
     long long total = (long long)matched.size();
-    long long start = std::min<long long>(offset, total);
-    long long end = std::min<long long>(total, start + limit);
+    long long start = unpaged ? 0 : std::min<long long>(offset, total);
+    long long end = unpaged ? total : std::min<long long>(total, start + limit);
     Json data = Json::arr();
     for (long long i = start; i < end; i++) data.push(std::move(matched[(size_t)i]));
     Json page = Json::obj();
     page.set("data", std::move(data));
     page.set("total", Json::num((double)total));
-    page.set("limit", Json::num((double)limit));
-    page.set("offset", Json::num((double)offset));
+    page.set("limit", Json::num((double)(unpaged ? total : limit)));
+    page.set("offset", Json::num((double)(unpaged ? 0 : offset)));
     return respWrap(200, std::move(page));
   }
 
@@ -890,36 +890,35 @@ struct SimState {
         groupFieldName = groupSpec;
       }
       gf = m.find(groupFieldName);
-      if (!gf) return failResp(400, "invalid_param", "campo group desconocido '" + groupFieldName + "'");
+      if (!gf) return failResp(400, "invalid_param", "no se puede agrupar por '" + groupFieldName + "': ese campo no existe");
       if (!groupBy.empty()) {
         if (gf->type != Type::Date && gf->type != Type::DateTime)
-          return failResp(400, "invalid_param", "granularidad solo aplica a date o datetime");
+          return failResp(400, "invalid_param", "solo se puede agrupar por día, mes o año un campo date o datetime ('" + groupFieldName + "' es " + typeName(gf->type) + ")");
         if (groupBy != "day" && groupBy != "month" && groupBy != "year")
-          return failResp(400, "invalid_param", "granularidad inválida (usa day, month o year)");
+          return failResp(400, "invalid_param", "la agrupación debe ser day, month o year");
       }
     }
 
-    auto parseList = [&](const char* k, bool numOnly, std::vector<const Field*>& out, std::string& err) {
-      bool f = false;
-      std::string raw = queryGet(q, k, f);
-      if (!f || raw.empty()) return true;
+    std::vector<std::pair<std::string, const Field*>> metrics;
+    std::vector<std::string> metricKeys;
+    for (const char* fn : {"sum", "avg", "min", "max"}) {
+      bool mf = false;
+      std::string raw = queryGet(q, fn, mf);
+      if (!mf || raw.empty()) continue;
+      bool minmax = std::string(fn) == "min" || std::string(fn) == "max";
       for (const auto& name : splitCsv(raw)) {
+        if (name.empty()) continue;
         const Field* fld = m.find(name);
-        if (!fld) { err = std::string("campo desconocido '") + name + "' en " + k; return false; }
-        bool isNum = fld->type == Type::Int || fld->type == Type::Decimal;
-        bool isDate = fld->type == Type::Date || fld->type == Type::DateTime;
-        if (numOnly && !isNum) { err = std::string("'") + name + "' debe ser numérico para " + k; return false; }
-        if (!numOnly && !isNum && !isDate) { err = std::string("'") + name + "' debe ser numérico o fecha para " + k; return false; }
-        out.push_back(fld);
+        if (!fld) return failResp(400, "invalid_param", std::string(fn) + ": el campo '" + name + "' no existe");
+        bool numeric = fld->type == Type::Int || fld->type == Type::Decimal;
+        bool ordered = numeric || fld->type == Type::Date || fld->type == Type::DateTime;
+        if (!(minmax ? ordered : numeric))
+          return failResp(400, "invalid_param", std::string(fn) + " necesita un campo " + (minmax ? "numérico o de fecha" : "numérico (int o decimal)") + ", pero '" + name + "' es " + typeName(fld->type));
+        metrics.push_back({fn, fld});
+        metricKeys.push_back(std::string(fn) + "_" + name);
+        if (metrics.size() > 10) return failResp(400, "invalid_param", "como máximo 10 métricas por resumen");
       }
-      return true;
-    };
-
-    std::vector<const Field*> sums, avgs, mins, maxs;
-    std::string err;
-    if (!parseList("sum", true, sums, err) || !parseList("avg", true, avgs, err) ||
-        !parseList("min", false, mins, err) || !parseList("max", false, maxs, err))
-      return failResp(400, "invalid_param", err);
+    }
 
     std::string orderRaw = queryGet(q, "order", found);
     bool desc = true;
@@ -927,16 +926,19 @@ struct SimState {
     if (!orderRaw.empty()) {
       if (orderRaw[0] == '-') { desc = true; orderKey = orderRaw.substr(1); }
       else { desc = false; orderKey = orderRaw; }
+      bool known = orderKey == "group" || orderKey == "count" ||
+                   std::find(metricKeys.begin(), metricKeys.end(), orderKey) != metricKeys.end();
+      if (!known)
+        return failResp(400, "invalid_param", "no se puede ordenar por '" + orderKey + "': usa group, count o una de las métricas pedidas (p. ej. sum_total)");
     }
     long long limit = 50;
     std::string limRaw = queryGet(q, "limit", found);
     if (found && (!parseStrictInt(limRaw, limit) || limit < 1))
-      return failResp(400, "invalid_param", "limit debe ser >= 1");
-    if (limit > 500) limit = 500;
+      return failResp(400, "invalid_param", "limit debe ser un entero ≥ 1");
+    if (limit > 1000) limit = 1000;
 
-    // Reutilizar listRows (con limit alto en copia sin order/group/sum/avg/min/max)
+    // Reutilizar listRows sin paginación (copia sin order/group/sum/avg/min/max/limit/offset)
     Json listQ = Json::obj();
-    listQ.set("limit", Json::num(500));
     if (q && q->kind == Json::Obj) {
       for (const auto& kv : q->o) {
         const auto& k = kv.first;
@@ -944,119 +946,121 @@ struct SimState {
         listQ.set(k, kv.second);
       }
     }
-    Json listed = listRows(m, &listQ, extraFilters);
+    Json listed = listRows(m, &listQ, extraFilters, true);
     if (listed.find("status")->n != 200) return listed;
     const auto& rows = listed.find("body")->find("data")->a;
 
-    struct Acc {
-      Json key = Json::null();
+    struct GroupKey {
+      int rank = 0;  // 0=null, 1=num, 2=bool, 3=str
+      double n = 0;
+      bool b = false;
+      std::string s;
+      bool operator<(const GroupKey& o) const {
+        if (rank != o.rank) return rank < o.rank;
+        if (rank == 1) return n < o.n;
+        if (rank == 2) return (int)b < (int)o.b;
+        if (rank == 3) return s < o.s;
+        return false;
+      }
+    };
+    auto toGroupKey = [&](const Json* v) -> GroupKey {
+      if (!v || v->isNull()) return {0, 0, false, ""};
+      if (!groupBy.empty() && v->kind == Json::Str) {
+        size_t len = groupBy == "day" ? 10 : groupBy == "month" ? 7 : 4;
+        return {3, 0, false, v->s.substr(0, len)};
+      }
+      if (v->kind == Json::Num) return {1, v->n, false, ""};
+      if (v->kind == Json::Bool) return {2, 0, v->b, ""};
+      return {3, 0, false, v->s};
+    };
+    auto groupKeyToJson = [](const GroupKey& k) -> Json {
+      if (k.rank == 0) return Json::null();
+      if (k.rank == 1) return Json::num(k.n);
+      if (k.rank == 2) return Json::boolean(k.b);
+      return Json::str(k.s);
+    };
+    struct MetricAcc {
+      long long cnt = 0;
+      double sum = 0, minN = 0, maxN = 0;
+      std::string minS, maxS;
+      bool isStr = false;
+      void add(const Json* v) {
+        if (!v || v->isNull()) return;
+        if (v->kind == Json::Num) {
+          if (cnt == 0) { minN = maxN = v->n; }
+          else { if (v->n < minN) minN = v->n; if (v->n > maxN) maxN = v->n; }
+          sum += v->n;
+          cnt++;
+        } else if (v->kind == Json::Str) {
+          isStr = true;
+          if (cnt == 0) { minS = maxS = v->s; }
+          else { if (v->s < minS) minS = v->s; if (v->s > maxS) maxS = v->s; }
+          cnt++;
+        }
+      }
+      Json value(const std::string& fn) const {
+        if (cnt == 0) return Json::null();
+        if (fn == "sum") return Json::num(sum);
+        if (fn == "avg") return Json::num(sum / (double)cnt);
+        if (fn == "min") return isStr ? Json::str(minS) : Json::num(minN);
+        return isStr ? Json::str(maxS) : Json::num(maxN);
+      }
+    };
+    struct Bucket {
       long long count = 0;
-      std::map<std::string, double> sum;
-      std::map<std::string, long long> nnum;
-      std::map<std::string, Json> minv, maxv;
-      Json toJson(const std::vector<const Field*>& sums, const std::vector<const Field*>& avgs,
-                  const std::vector<const Field*>& mins, const std::vector<const Field*>& maxs, bool withKey) const {
-        Json o = Json::obj();
-        if (withKey) o.set("key", key);
-        o.set("count", Json::num((double)count));
-        if (!sums.empty()) {
-          Json s = Json::obj();
-          for (auto* f : sums) { auto it = sum.find(f->name); s.set(f->name, Json::num(it == sum.end() ? 0 : it->second)); }
-          o.set("sum", std::move(s));
-        }
-        if (!avgs.empty()) {
-          Json a = Json::obj();
-          for (auto* f : avgs) {
-            auto ni = nnum.find(f->name);
-            a.set(f->name, (ni == nnum.end() || ni->second == 0) ? Json::null() : Json::num(sum.at(f->name) / (double)ni->second));
-          }
-          o.set("avg", std::move(a));
-        }
-        if (!mins.empty()) {
-          Json mn = Json::obj();
-          for (auto* f : mins) { auto it = minv.find(f->name); mn.set(f->name, it == minv.end() ? Json::null() : it->second); }
-          o.set("min", std::move(mn));
-        }
-        if (!maxs.empty()) {
-          Json mx = Json::obj();
-          for (auto* f : maxs) { auto it = maxv.find(f->name); mx.set(f->name, it == maxv.end() ? Json::null() : it->second); }
-          o.set("max", std::move(mx));
-        }
-        return o;
-      }
+      std::vector<MetricAcc> acc;
     };
 
-    auto feed = [&](Acc& acc, const Json& r) {
-      acc.count++;
-      std::set<std::string> doneSum;
-      for (auto* f : sums) {
-        const Json* v = r.find(f->name);
-        if (v && v->kind == Json::Num) { acc.sum[f->name] += v->n; acc.nnum[f->name]++; doneSum.insert(f->name); }
-      }
-      for (auto* f : avgs) {
-        if (doneSum.count(f->name)) continue;
-        const Json* v = r.find(f->name);
-        if (v && v->kind == Json::Num) { acc.sum[f->name] += v->n; acc.nnum[f->name]++; }
-      }
-      for (auto* f : mins) {
-        const Json* v = r.find(f->name);
-        if (!v || v->isNull()) continue;
-        auto it = acc.minv.find(f->name);
-        if (it == acc.minv.end() || jsonValCmp(v, &it->second) < 0) acc.minv[f->name] = *v;
-      }
-      for (auto* f : maxs) {
-        const Json* v = r.find(f->name);
-        if (!v || v->isNull()) continue;
-        auto it = acc.maxv.find(f->name);
-        if (it == acc.maxv.end() || jsonValCmp(v, &it->second) > 0) acc.maxv[f->name] = *v;
-      }
-    };
-
-    Acc total;
-    std::map<std::string, Acc> groups;
+    std::map<GroupKey, Bucket> groups;
+    Bucket tot;
+    tot.acc.resize(metrics.size());
     for (const auto& r : rows) {
-      feed(total, r);
+      tot.count++;
+      for (size_t i = 0; i < metrics.size(); i++) tot.acc[i].add(r.find(metrics[i].second->name));
       if (gf) {
-        const Json* rawKey = r.find(gf->name);
-        Json gk = rawKey ? *rawKey : Json::null();
-        if (!gk.isNull() && !groupBy.empty() && gk.kind == Json::Str) {
-          size_t len = groupBy == "year" ? 4 : groupBy == "month" ? 7 : 10;
-          if (gk.s.size() >= len) gk = Json::str(gk.s.substr(0, len));
-        }
-        std::string mapKey = gk.dump();
-        auto& g = groups[mapKey];
-        if (g.count == 0) g.key = gk;
-        feed(g, r);
+        GroupKey gk = toGroupKey(r.find(gf->name));
+        auto& bk = groups[gk];
+        if (bk.acc.empty() && !metrics.empty()) bk.acc.resize(metrics.size());
+        bk.count++;
+        for (size_t i = 0; i < metrics.size(); i++) bk.acc[i].add(r.find(metrics[i].second->name));
       }
     }
 
-    std::vector<Json> gRows;
-    if (gf) {
-      for (const auto& kv : groups) gRows.push_back(kv.second.toJson(sums, avgs, mins, maxs, true));
-      auto metricVal = [&](const Json& obj) -> const Json* {
-        if (orderKey == "count") return obj.find("count");
-        if (orderKey == "key") return obj.find("key");
-        size_t col = orderKey.find(':');
-        if (col != std::string::npos) {
-          const Json* sub = obj.find(orderKey.substr(0, col));
-          if (sub && sub->kind == Json::Obj) return sub->find(orderKey.substr(col + 1));
-        }
-        return obj.find("count");
-      };
-      std::sort(gRows.begin(), gRows.end(), [&](const Json& a, const Json& b) {
-        int c = jsonValCmp(metricVal(a), metricVal(b));
-        return desc ? (c > 0) : (c < 0);
-      });
-      if ((long long)gRows.size() > limit) gRows.resize((size_t)limit);
-    }
+    Json total = Json::obj();
+    total.set("count", Json::num((double)tot.count));
+    for (size_t i = 0; i < metrics.size(); i++) total.set(metricKeys[i], tot.acc[i].value(metrics[i].first));
 
     Json outRows = Json::arr();
-    for (auto& gr : gRows) outRows.push(std::move(gr));
+    if (!gf) {
+      outRows.push(total);
+    } else {
+      std::vector<std::pair<GroupKey, Json>> items;
+      items.reserve(groups.size());
+      for (auto& kv : groups) {
+        Json gr = Json::obj();
+        gr.set(gf->name, groupKeyToJson(kv.first));
+        gr.set("count", Json::num((double)kv.second.count));
+        for (size_t i = 0; i < metrics.size(); i++) gr.set(metricKeys[i], kv.second.acc[i].value(metrics[i].first));
+        items.push_back({kv.first, std::move(gr)});
+      }
+      std::sort(items.begin(), items.end(), [&](const std::pair<GroupKey, Json>& a, const std::pair<GroupKey, Json>& b) {
+        int c = 0;
+        if (orderKey == "group") {
+          c = (a.first < b.first) ? -1 : (b.first < a.first) ? 1 : 0;
+        } else {
+          c = jsonValCmp(a.second.find(orderKey), b.second.find(orderKey));
+        }
+        if (c != 0) return desc ? (c > 0) : (c < 0);
+        return a.first < b.first;
+      });
+      for (size_t i = 0; i < items.size() && (long long)i < limit; i++) outRows.push(std::move(items[i].second));
+    }
+
     Json out = Json::obj();
     out.set("group", gf ? Json::str(gf->name) : Json::null());
     out.set("by", groupBy.empty() ? Json::null() : Json::str(groupBy));
     out.set("rows", std::move(outRows));
-    out.set("total", total.toJson(sums, avgs, mins, maxs, false));
+    out.set("total", std::move(total));
     return respWrap(200, std::move(out));
   }
 

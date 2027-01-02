@@ -1246,8 +1246,9 @@ model Linea {
     sha_l = "a" * 64
     sha_m = "b" * 64
     sha_w = "c" * 64
+    dpx_ver = re.search(r'DPX_VERSION\s+"([^"]+)"', open(os.path.join(ROOT, "src", "version.hpp"), encoding="utf-8").read()).group(1)
     rg = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gen_packaging.py"),
-                         "--version", "1.3.0", "--sha-linux", sha_l, "--sha-macos", sha_m, "--sha-windows", sha_w,
+                         "--version", dpx_ver, "--sha-linux", sha_l, "--sha-macos", sha_m, "--sha-windows", sha_w,
                          "--out-dir", pkg_out], capture_output=True, text=True)
     rb_p = os.path.join(pkg_out, "homebrew", "detoprox.rb")
     wg_v = os.path.join(pkg_out, "winget", "JuniorValera.Detoprox.yaml")
@@ -1259,7 +1260,7 @@ model Linea {
     rb_txt = open(rb_p, encoding="utf-8").read()
     wgi_txt = open(wg_i, encoding="utf-8").read()
     check("v1.3.0 fórmula Homebrew contiene URLs y SHA-256",
-          'version "1.3.0"' in rb_txt and sha_l in rb_txt and sha_m in rb_txt, rb_txt)
+          f'version "{dpx_ver}"' in rb_txt and sha_l in rb_txt and sha_m in rb_txt, rb_txt)
     check("v1.3.0 manifiesto winget 1.6.0 usa zip portable y SHA-256 en mayúsculas",
           "ManifestVersion: 1.6.0" in wgi_txt and "InstallerType: zip" in wgi_txt and
           "NestedInstallerType: portable" in wgi_txt and "PortableCommandAlias: dpx" in wgi_txt and
@@ -1284,7 +1285,7 @@ model Linea {
         mach = platform.machine().lower()
         arch_tag = "arm64" if mach in ("arm64", "aarch64") else "x86_64"
         repo_dir = os.path.join(v13dir, "mirror")
-        pkg_name = f"dpx-v1.3.0-{os_tag}-{arch_tag}"
+        pkg_name = f"dpx-v{dpx_ver}-{os_tag}-{arch_tag}"
         stage_dir = os.path.join(v13dir, pkg_name)
         os.makedirs(repo_dir, exist_ok=True)
         os.makedirs(stage_dir, exist_ok=True)
@@ -1296,12 +1297,12 @@ model Linea {
         sha_path = tgz + ".sha256"
         open(sha_path, "w", encoding="utf-8").write(f"{digest}  {pkg_name}.tar.gz\n")
         inst_dest = os.path.join(v13dir, "bin")
-        env_i = dict(os.environ, DPX_VERSION="1.3.0", DPX_INSTALL_DIR=inst_dest,
+        env_i = dict(os.environ, DPX_VERSION=dpx_ver, DPX_INSTALL_DIR=inst_dest,
                      DPX_RELEASE_BASE_URL="file://" + repo_dir)
         ri_ok = subprocess.run(["sh", os.path.join(ROOT, "packaging", "install.sh")],
                                env=env_i, capture_output=True, text=True)
         check("v1.3.0 install.sh offline instala con SHA-256 válido",
-              ri_ok.returncode == 0 and os.path.exists(os.path.join(inst_dest, "dpx")) and "dpx 1.3.0" in ri_ok.stdout,
+              ri_ok.returncode == 0 and os.path.exists(os.path.join(inst_dest, "dpx")) and f"dpx {dpx_ver}" in ri_ok.stdout,
               ri_ok.stdout + ri_ok.stderr)
         # Hash alterado -> debe fallar con código != 0
         open(sha_path, "w", encoding="utf-8").write("0" * 64 + f"  {pkg_name}.tar.gz\n")
@@ -1312,6 +1313,52 @@ model Linea {
         check("v1.3.0 install.sh rechaza SHA-256 alterado (código != 0)",
               ri_bad.returncode != 0 and not os.path.exists(os.path.join(inst_dest2, "dpx")),
               ri_bad.stdout + ri_bad.stderr)
+
+    # =================== v1.3.1: mejoras UX panel web, guía IA y resumen multimétrica ===================
+    print("-- v1.3.1: panel web (refLabel/búsqueda/multimétrica/polling) y guía IA")
+    # 1. Guía para IA actualizada a 1.3 con advertencias empíricas
+    guide131 = open(os.path.join(ROOT, "docs", "PARA_IA.md"), encoding="utf-8").read()
+    check("v1.3.1 PARA_IA.md actualizado a Detoprox 1.3 con advertencias default/flow/child_sum",
+          "Detoprox 1.3" in guide131 and "default today()" in guide131 and
+          "child_sum(Linea, importe)" in guide131 and "bloques `flow`" not in guide131 and
+          "bloque `flow`" in guide131)
+    # 2. Panel web servido por dpx run (GET /) + resumen multimétrica real
+    v131dpx = os.path.join(v13dir, "mm.dpx")
+    open(v131dpx, "w", encoding="utf-8").write('''app MultiMetrica
+db "mm.db"
+model Factura {
+  estado: enum("abierta", "pagada") default "abierta"
+  total:  decimal required min(0)
+  saldo:  decimal required min(0)
+}
+''')
+    p131, b131, _ = start(v131dpx)
+    try:
+        with urllib.request.urlopen(b131 + "/", timeout=5) as rp:
+            st_ui, ui_html = rp.status, rp.read().decode("utf-8")
+        check("v1.3.1 panel web incluye refLabel, búsqueda dinámica ref, resumen multimétrica y polling inteligente",
+              st_ui == 200 and "refLabel" in ui_html and "ensureVisibleRefs" in ui_html and
+              "refbox" in ui_html and "mchips" in ui_html and "visibilityState==='hidden'" in ui_html and
+              "pollStatus" in ui_html and "fetch('/_status'" in ui_html)
+        def r131(method, path, body=None):
+            data = json.dumps(body).encode() if body is not None else None
+            rq = urllib.request.Request(b131 + path, data=data, method=method,
+                                        headers={"Content-Type": "application/json"} if data else {})
+            with urllib.request.urlopen(rq, timeout=5) as rp:
+                return rp.status, json.loads(rp.read().decode())
+        r131("POST", "/api/facturas", {"estado": "abierta", "total": 1000, "saldo": 400})
+        r131("POST", "/api/facturas", {"estado": "abierta", "total": 500, "saldo": 500})
+        r131("POST", "/api/facturas", {"estado": "pagada", "total": 800, "saldo": 0})
+        st_mm, mm = r131("GET", "/api/facturas/summary?group=estado&sum=total,saldo&order=-sum_total")
+        check("v1.3.1 /summary multimétrica devuelve sum_total y sum_saldo planos con filas y totales",
+              st_mm == 200 and mm["group"] == "estado" and mm["total"]["count"] == 3 and
+              mm["total"]["sum_total"] == 2300 and mm["total"]["sum_saldo"] == 900 and
+              mm["rows"][0]["estado"] == "abierta" and mm["rows"][0]["sum_total"] == 1500 and
+              mm["rows"][0]["sum_saldo"] == 900, str(mm))
+    finally:
+        p131.terminate()
+        try: p131.wait(3)
+        except Exception: p131.kill()
 
     for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir, v12bdir, v13dir, v10dir): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (hdir, d2, d3): shutil.rmtree(d_, ignore_errors=True)

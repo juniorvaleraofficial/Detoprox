@@ -19,10 +19,10 @@ El ejecutable `dpx` (descárgalo de [Releases](https://github.com/juniorvaleraof
 
 ## Probarla sin publicar
 
-1. Descarga `detoprox-1.3.0.vsix` desde **Releases** y ejecuta `code --install-extension detoprox-1.3.0.vsix`.
+1. Descarga `detoprox-1.3.1.vsix` desde **Releases** y ejecuta `code --install-extension detoprox-1.3.1.vsix`.
 2. O abre la carpeta `editors/vscode` en VS Code y pulsa **F5** (se abre una ventana de desarrollo) y abre `examples/facturacion.dpx`.
 
-También puedes copiar esta carpeta a `~/.vscode/extensions/detoprox-1.3.0` (en Windows: `%USERPROFILE%\.vscode\extensions\detoprox-1.3.0`) y reiniciar VS Code.
+También puedes copiar esta carpeta a `~/.vscode/extensions/detoprox-1.3.1` (en Windows: `%USERPROFILE%\.vscode\extensions\detoprox-1.3.1`) y reiniciar VS Code.
 
 Para empaquetarla localmente: `npx --yes @vscode/vsce package --skip-license`.
 
@@ -36,4 +36,4 @@ Para empaquetarla localmente: `npx --yes @vscode/vsce package --skip-license`.
 
 ## Estado
 
-Versión **1.3.0**. La gramática, la configuración, los fragmentos, el autocompletado, el hover y la lógica de diagnósticos están probados automáticamente con `node editors/vscode/test/test.js <ruta-a-dpx>` (**41 comprobaciones OK**). Si encuentras cualquier detalle dentro de VS Code, abre un issue.
+Versión **1.3.1**. La gramática, la configuración, los fragmentos, el autocompletado, el hover y la lógica de diagnósticos están probados automáticamente con `node editors/vscode/test/test.js <ruta-a-dpx>` (**41 comprobaciones OK**). Si encuentras cualquier detalle dentro de VS Code, abre un issue.

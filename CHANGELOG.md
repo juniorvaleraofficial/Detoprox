@@ -1,5 +1,19 @@
 # Cambios
 
+## 1.3.1 — guía para IA, paridad WASM `/summary` y mejoras del panel web
+
+### Mejorado
+- **Guía para IA (`docs/PARA_IA.md` y `dpx prompt`):** actualizada a **Detoprox 1.3** con advertencias explícitas contra `default today()`/`default now()` (solo literales constantes), requisito de bloque `flow` para usar `enter <estado>` en `access`, patrón corregido de facturación (`importe` guardado y validado con `check` para `child_sum(Linea, importe)` en lugar de sumar solo `precio`) y recomendación de orden de campos `text` para etiquetas de `ref`.
+- **Paridad del simulador WebAssembly (`wasm/` y Playground):** `/api/<ruta>/summary` devuelve ahora el mismo contrato JSON plano que el servidor nativo (`sum_<campo>`, `avg_<campo>`, `min_<campo>`, `max_<campo>`, clave de grupo con el nombre del campo, `rows = [total]` sin `group`, validación de `order` y tope de 10 métricas / límite 1000). El Playground añade etiquetas `ref` enriquecidas y resumen multimétrica.
+- **Panel web (`src/web.hpp`):**
+  - Etiquetas `ref` más descriptivas combinando `#id` con hasta **2 campos `text`** (excluyendo `owner`).
+  - Selectores `ref` escalables con búsqueda dinámica al servidor (`search=`) cuando el catálogo supera 15 registros o las 200 opciones precargadas, más carga puntual de registros referenciados fuera de página en tabla y formulario de edición.
+  - **Resumen multimétrica:** selección simultánea mediante chips (`Registros`, `Suma`, `Promedio`) en una sola tabla con fila de totales y ordenación/barra proporcional al hacer clic en los encabezados.
+  - **Sondeo inteligente de `/_status`:** pausa automática cuando la pestaña está oculta, mientras se pide inicio de sesión o antes de cargar el esquema, usando `fetch` directo para evitar diálogos `401` duplicados.
+
+### Corregido
+- `tests/e2e.py` lee ahora `DPX_VERSION` dinámicamente desde `src/version.hpp` en las pruebas de `gen_packaging.py` e `install.sh`.
+
 ## 1.3.0 — Playground WebAssembly, sitio de documentación e instaladores
 
 ### Añadido

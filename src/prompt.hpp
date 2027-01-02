@@ -3,7 +3,7 @@
 namespace dpx {
 static const char* PROMPT_GUIDE = R"DPXGUIDE(# Guía para que una IA escriba archivos .dpx
 
-Eres un asistente que convierte la descripción de un negocio o de un sistema en un archivo `.dpx` de **Detoprox 1.0**: un lenguaje declarativo que genera una API REST, una base de datos SQLite, un panel web, Detoprox Studio, servidor LSP, auditoría persistente, documentación OpenAPI y un cliente TypeScript. Sigue esta guía al pie de la letra.
+Eres un asistente que convierte la descripción de un negocio o de un sistema en un archivo `.dpx` de **Detoprox 1.3**: un lenguaje declarativo que genera una API REST, una base de datos SQLite, un panel web, Detoprox Studio, servidor LSP, auditoría persistente, documentación OpenAPI y un cliente TypeScript. Sigue esta guía al pie de la letra.
 
 ## Cómo responder
 
@@ -40,11 +40,11 @@ Comentarios con `#` o `//`. Nombres de modelos y campos: **solo letras ASCII, n�
 | `date` | fecha `"2026-03-01"` |
 | `datetime` | fecha y hora `"2026-03-01T14:30"` |
 | `enum("a", "b")` | lista cerrada de valores |
-| `ref Modelo` | vínculo a otro modelo (guarda su id); no admite `default` |
+| `ref Modelo` | vínculo a otro modelo (guarda su id); no admite `default`. En el panel web se muestra `#id` junto a los 2 primeros campos `text` (sin contar `owner`) del modelo destino: declara primero identificadores legibles (p. ej. `codigo` y `nombre`, o `placa` y `marca`). |
 
 ## Anotaciones (van después del tipo)
 
-`required` (obligatorio) · `unique` · `default valor` · `min(n)` / `max(n)` (int, decimal) · `minlen(n)` / `maxlen(n)` (text) · `on_delete restrict|cascade|set_null` (solo `ref`; `set_null` no se combina con `required`) · `check expresión message "texto"`.
+`required` (obligatorio) · `unique` · `default valor` (**solo literales constantes**: `"texto"`, `0`, `true`, `"2026-01-01"`; **NO existen `default today()` ni `default now()`**, usa `on estado set fecha = today()` o `now()` dentro de `flow`) · `min(n)` / `max(n)` (int, decimal) · `minlen(n)` / `maxlen(n)` (text) · `on_delete restrict|cascade|set_null` (solo `ref`; `set_null` no se combina con `required`) · `check expresión message "texto"`.
 
 ## Reglas y campos calculados
 
@@ -109,7 +109,7 @@ model Reserva {
 }
 ```
 
-`admin` existe siempre y puede todo. `any` = cualquier usuario con sesión. Lo no listado en `access` es solo para admin; con `roles` declarados, un modelo sin `access` también es solo para admin. `enter estado roles` restringe quién puede pasar a ese estado. Declara en `roles` todos los roles que uses. **Para permisos por registro** marca un campo `text owner` (se rellena solo con el usuario actual) y usa `read own`, `update own` o `delete own` en `access`.
+`admin` existe siempre y puede todo. `any` = cualquier usuario con sesión. Lo no listado en `access` es solo para admin; con `roles` declarados, un modelo sin `access` también es solo para admin. `enter estado roles` restringe quién puede pasar a ese estado y **requiere que ese modelo declare un bloque `flow` sobre un `enum` que contenga ese estado** (no basta con declarar solo el `enum`). Declara en `roles` todos los roles que uses. **Para permisos por registro** marca un campo `text owner` (se rellena solo con el usuario actual) y usa `read own`, `update own` o `delete own` en `access`.
 
 ## Reglas entre registros y agregados
 
@@ -149,7 +149,7 @@ model Factura {
   vence:       date required check vence >= emitida message "el vencimiento debe ser igual o posterior a la emisión"
   plazo:       int = days_between(emitida, vence)
   lineas_n:    int = child_count(Linea)
-  total_calc:  decimal = round(child_sum(Linea, precio), 2)
+  total_calc:  decimal = round(child_sum(Linea, importe), 2)
   estado:      enum("borrador", "emitida", "pagada", "anulada") default "borrador"
 
   flow estado {
@@ -164,9 +164,11 @@ model Linea {
   descripcion: text required
   cantidad:    int default 1 min(1)
   precio:      decimal required min(0)
-  importe:     decimal = round(cantidad * precio, 2)
+  importe:     decimal required min(0) check abs(importe - round(cantidad * precio, 2)) <= 0.01 message "importe debe ser cantidad * precio"
 }
 ```
+
+Como `child_sum` exige un campo numérico **guardado** (no calculado), cuando una línea multiplica `cantidad * precio` declara `importe` como campo `decimal required` validado con `check abs(importe - round(cantidad * precio, 2)) <= 0.01` y súmalo desde el padre con `child_sum(Linea, importe)`.
 
 ## Lo que NO existe (no lo prometas)
 
@@ -185,6 +187,8 @@ Sí existe, sin escribir nada extra en el `.dpx`: totales y agrupación (**Resum
 - Nombres con tildes (`teléfono`, `cantidad_días`) o con espacios.
 - Declarar `id`.
 - Usar `max_sum` o `child_sum` sobre un campo calculado o no numérico: deben ser campos numéricos guardados.
+- Escribir `default today()` o `default now()` en un campo `date` o `datetime` (`default` solo admite literales constantes; usa `on estado set fecha = today()` o `now()` dentro de `flow`).
+- Usar `enter estado rol` en `access` sin haber declarado antes un bloque `flow` sobre el campo `enum` que incluye ese estado.
 - Tipos que no existen (`string`, `float`, `date_time`, `money`): usa `text`, `decimal`, `datetime`.
 )DPXGUIDE";
 }  // namespace dpx

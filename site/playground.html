@@ -72,6 +72,10 @@ tr:last-child td{border-bottom:0}
 .bar-row{display:grid;grid-template-columns:130px 1fr 70px;gap:8px;align-items:center;margin:5px 0;font-size:12px}
 .bar-track{background:var(--bg);border-radius:4px;height:14px;overflow:hidden;border:1px solid var(--bd)}
 .bar-fill{background:linear-gradient(90deg,var(--ac2),var(--ac));height:100%}
+.mchips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.mchip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border:1px solid var(--bd);border-radius:99px;font-size:11.5px;cursor:pointer;background:var(--bg);color:var(--mu);user-select:none}
+.mchip.on{border-color:var(--ac);background:rgba(20,184,166,.15);color:var(--ac);font-weight:600}
+.mchip input{width:13px;height:13px;margin:0;accent-color:var(--ac)}
 .console{margin-top:12px;border:1px solid var(--bd);border-radius:8px;background:#0a0e14;overflow:hidden}
 .console-hd{display:flex;justify-content:space-between;align-items:center;padding:5px 10px;background:var(--panel);border-bottom:1px solid var(--bd);font-size:11px;color:var(--mu)}
 .console pre{margin:0;padding:8px 10px;max-height:160px;overflow:auto;font:11.5px/1.45 var(--mono);white-space:pre-wrap;word-break:break-word}
@@ -226,7 +230,7 @@ tr:last-child td{border-bottom:0}
     fltOpen: false,
     sumOpen: false,
     sumGroup: "",
-    sumMetric: "",
+    sumMetrics: null,
     sumData: null,
     refs: {},
     lastRows: [],
@@ -335,6 +339,8 @@ tr:last-child td{border-bottom:0}
         if (!S.roles.includes(S.role)) S.role = S.roles[0] || "admin";
         if (S.mi >= S.schema.models.length) S.mi = 0;
         S.filters = {};
+        S.sumGroup = "";
+        S.sumMetrics = null;
         S.sumData = null;
         S.logs = [];
       }
@@ -345,6 +351,22 @@ tr:last-child td{border-bottom:0}
     renderPane();
   }
 
+  function refLabel(tm, r) {
+    if (!tm || !r) return r ? `#${r.id}` : "";
+    let fs = tm.fields.filter((x) => x.type === "text" && !x.owner);
+    if (!fs.length) fs = tm.fields.filter((x) => x.type === "text" || x.type === "enum");
+    const parts = [];
+    for (const x of fs) {
+      const v = r[x.name];
+      if (v !== null && v !== undefined && String(v).trim() !== "") {
+        const s = String(v).trim();
+        parts.push(s.length > 40 ? s.slice(0, 39) + "…" : s);
+        if (parts.length >= 2) break;
+      }
+    }
+    return `#${r.id}` + (parts.length ? ` · ${parts.join(" · ")}` : "");
+  }
+
   function refreshRefs(m) {
     S.refs = {};
     if (!m) return;
@@ -352,11 +374,10 @@ tr:last-child td{border-bottom:0}
       if (f.type === "ref" && f.refRoute) {
         const res = simCall("GET", "/api/" + f.refRoute, { query: { limit: 200, order: "id" } });
         const tm = S.schema.models.find((x) => x.route === f.refRoute);
-        const lf = tm && tm.fields.find((x) => x.type === "text");
         const mp = new Map();
         if (res.status === 200 && res.body.data) {
           for (const r of res.body.data) {
-            mp.set(r.id, `#${r.id}` + (lf && r[lf.name] ? ` · ${r[lf.name]}` : ""));
+            mp.set(r.id, refLabel(tm, r));
           }
         }
         S.refs[f.refRoute] = mp;
@@ -474,7 +495,7 @@ tr:last-child td{border-bottom:0}
     const mtabs = el("div", { class: "mtabs" },
       S.schema.models.map((x, idx) => el("button", {
         class: "mtab" + (idx === S.mi ? " on" : ""),
-        onclick: () => { S.mi = idx; S.order = "id"; S.desc = true; S.filters = {}; S.sumData = null; S.search = ""; renderSim(pane); }
+        onclick: () => { S.mi = idx; S.order = "id"; S.desc = true; S.filters = {}; S.sumGroup = ""; S.sumMetrics = null; S.sumData = null; S.search = ""; renderSim(pane); }
       }, x.name))
     );
 
@@ -526,30 +547,58 @@ tr:last-child td{border-bottom:0}
       const grpFields = m.fields.filter((f) => ["enum", "text", "bool", "int", "date", "ref"].includes(f.type));
       const numFields = m.fields.filter((f) => f.type === "int" || f.type === "decimal");
       if (!S.sumGroup && grpFields.length) S.sumGroup = grpFields[0].name;
-      if (!S.sumMetric && numFields.length) S.sumMetric = numFields[0].name;
+      if (S.sumMetrics === null) S.sumMetrics = numFields.slice(0, 2).map((f) => f.name);
+      const validSums = S.sumMetrics.filter((n) => numFields.some((f) => f.name === n));
       const runSum = () => {
         const q = { ...S.filters };
         if (S.search) q.search = S.search;
         if (S.sumGroup) q.group = S.sumGroup;
-        if (S.sumMetric) q.sum = S.sumMetric;
+        if (validSums.length) q.sum = validSums.join(",");
         const sr = simCall("GET", `/api/${m.route}/summary`, { query: q });
         if (sr.status === 200) S.sumData = sr.body;
         else toast(sr.body.error.message, true);
         renderSim(pane);
       };
+      const chips = numFields.length ? el("div", { class: "mchips" },
+        el("span", { class: "mu", style: "font-size:11px" }, "Sumar:"),
+        ...numFields.map((f) => {
+          const on = validSums.includes(f.name);
+          const cb = el("input", { type: "checkbox", checked: on });
+          cb.onchange = () => {
+            const set = new Set(validSums);
+            if (cb.checked) set.add(f.name); else set.delete(f.name);
+            S.sumMetrics = [...set];
+            renderSim(pane);
+          };
+          return el("label", { class: "mchip" + (on ? " on" : "") }, cb, f.name + (f.computed ? " (ƒ)" : ""));
+        })
+      ) : null;
       let bars = null;
       if (S.sumData && S.sumData.rows) {
         const rows = S.sumData.rows;
-        const getVal = (r) => S.sumMetric && r.sum ? Number(r.sum[S.sumMetric] || 0) : r.count;
+        const gKey = S.sumData.group;
+        const gfObj = gKey ? m.fields.find((f) => f.name === gKey) : null;
+        const fmtGrp = (v) => v === null || v === undefined ? "(vacío)" : (gfObj && gfObj.type === "bool" ? (v ? "Sí" : "No") : (gfObj && gfObj.type === "ref" && S.refs[gfObj.refRoute] && S.refs[gfObj.refRoute].get(v) ? S.refs[gfObj.refRoute].get(v) : String(v)));
+        const fmtN = (v) => v === null || v === undefined ? "—" : String(v);
+        const primaryKey = validSums.length ? `sum_${validSums[0]}` : "count";
+        const getVal = (r) => Math.max(0, Number(r[primaryKey]) || 0);
         const maxV = Math.max(1, ...rows.map(getVal));
+        const metricCols = [{ key: "count", label: "reg" }, ...validSums.map((n) => ({ key: `sum_${n}`, label: `sum_${n}` }))];
         bars = rows.length ? el("div", { style: "margin-top:8px" },
-          ...rows.map((r) => el("div", { class: "bar-row" },
-            el("span", { class: "mono" }, r.key === null ? "(vacío)" : String(r.key)),
-            el("div", { class: "bar-track" }, el("div", { class: "bar-fill", style: `width:${(getVal(r) / maxV) * 100}%` })),
-            el("span", { class: "mono", style: "text-align:right" }, S.sumMetric ? String(getVal(r)) : `${r.count} reg`)
-          )),
+          el("table", {},
+            el("thead", {}, el("tr", {},
+              el("th", { style: "cursor:default" }, gKey || "Total"),
+              el("th", { style: "width:30%;cursor:default" }, ""),
+              ...metricCols.map((mc) => el("th", { style: "text-align:right;cursor:default" }, mc.label))
+            )),
+            el("tbody", {}, ...rows.map((r) => el("tr", {},
+              el("td", { class: "mono" }, gKey ? fmtGrp(r[gKey]) : "Total"),
+              el("td", {}, el("div", { class: "bar-track" }, el("div", { class: "bar-fill", style: `width:${(getVal(r) / maxV) * 100}%` }))),
+              ...metricCols.map((mc) => el("td", { class: "mono", style: "text-align:right" }, fmtN(r[mc.key])))
+            )))
+          ),
           el("div", { class: "mu mono", style: "margin-top:6px;font-size:11px" },
-            `Total: ${S.sumData.total.count} registro(s)` + (S.sumMetric && S.sumData.total.sum ? ` · suma(${S.sumMetric}) = ${S.sumData.total.sum[S.sumMetric]}` : "")
+            `Total: ${S.sumData.total.count} registro(s)` + validSums.map((n) => ` · sum_${n} = ${fmtN(S.sumData.total["sum_" + n])}`).join("")
           )
         ) : el("div", { class: "mu", style: "margin-top:6px" }, "Sin datos para resumir.");
       }
@@ -559,12 +608,9 @@ tr:last-child td{border-bottom:0}
             el("option", { value: "" }, "(total global)"),
             grpFields.map((f) => el("option", { value: f.name, selected: f.name === S.sumGroup }, f.name + (f.computed ? " (ƒ)" : "")))
           )),
-          numFields.length ? el("label", {}, "Sumar", el("select", { onchange: (e) => { S.sumMetric = e.target.value; } },
-            el("option", { value: "" }, "(solo conteo)"),
-            numFields.map((f) => el("option", { value: f.name, selected: f.name === S.sumMetric }, f.name + (f.computed ? " (ƒ)" : "")))
-          )) : null,
           el("button", { class: "btn pri sm", onclick: runSum }, "Calcular")
         ),
+        chips || "",
         bars
       );
     }
