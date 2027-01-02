@@ -1,0 +1,813 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playground — Detoprox WebAssembly</title>
+<style>
+:root{
+  --bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--bd:#2d3643;--fg:#e6edf3;--mu:#8b949e;
+  --ac:#14b8a6;--ac2:#0d9488;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--own:#a855f7;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.45 var(--sans);overflow:hidden}
+button,select,input,textarea{font:inherit;color:inherit}
+.app{display:flex;flex-direction:column;height:100vh}
+header{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;color:var(--fg);text-decoration:none;margin-right:6px}
+.brand .dot{width:10px;height:10px;border-radius:3px;background:linear-gradient(135deg,var(--ac),#38bdf8)}
+.badge{font-size:11px;padding:2px 7px;border-radius:99px;background:var(--panel2);border:1px solid var(--bd);color:var(--ac);font-family:var(--mono)}
+.sp{flex:1}
+.btn{background:var(--panel2);border:1px solid var(--bd);color:var(--fg);padding:5px 10px;border-radius:6px;cursor:pointer;font-size:12px;display:inline-flex;align-items:center;gap:5px}
+.btn:hover{border-color:var(--ac);color:#fff}
+.btn.pri{background:var(--ac);border-color:var(--ac);color:#042f2e;font-weight:600}
+.btn.pri:hover{background:#2dd4bf}
+.btn.dn{border-color:#7f1d1d;color:#fca5a5}
+.btn.dn:hover{background:#7f1d1d;color:#fff}
+.btn.sm{padding:3px 7px;font-size:11px}
+select,input[type=text],input[type=number],input[type=date],input[type=datetime-local]{
+  background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;color:var(--fg);font-size:12px
+}
+select:focus,input:focus,textarea:focus{outline:none;border-color:var(--ac)}
+main{display:grid;grid-template-columns:minmax(340px,42%) 1fr;flex:1;min-height:0}
+.left{display:flex;flex-direction:column;border-right:1px solid var(--bd);min-height:0;background:var(--bg)}
+.toolbar{display:flex;align-items:center;gap:6px;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+#ed{flex:1;width:100%;resize:none;border:0;background:#0a0e14;color:#e6edf3;padding:12px 14px;font:12.5px/1.55 var(--mono);tab-size:2;min-height:0}
+.diag{padding:8px 12px;border-top:1px solid var(--bd);font-size:12px;display:flex;align-items:center;gap:10px;background:var(--panel);min-height:36px}
+.diag.ok{color:#86efac}
+.diag.err{color:#fca5a5;background:#231317}
+.diag .msg{flex:1;font-family:var(--mono);font-size:11.5px}
+.right{display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+.tabs{display:flex;gap:2px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--bd);overflow-x:auto}
+.tab{background:transparent;border:0;border-bottom:2px solid transparent;padding:9px 12px;cursor:pointer;color:var(--mu);font-size:12.5px;white-space:nowrap}
+.tab:hover{color:var(--fg)}
+.tab.on{color:var(--ac);border-bottom-color:var(--ac);font-weight:600}
+.pane{flex:1;overflow:auto;padding:12px 14px;min-height:0}
+.sim-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;background:var(--panel);border:1px solid var(--bd);border-radius:8px;margin-bottom:10px}
+.sim-bar label{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--mu)}
+.mtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.mtab{background:var(--panel);border:1px solid var(--bd);border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px}
+.mtab.on{background:rgba(20,184,166,.15);border-color:var(--ac);color:var(--ac);font-weight:600}
+.actions-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.flt-box,.sum-box{background:var(--panel);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px}
+.flt-grid{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end}
+.flt-grid label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--mu)}
+.tbl-wrap{overflow:auto;border:1px solid var(--bd);border-radius:8px;background:var(--panel)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:7px 9px;border-bottom:1px solid var(--bd);text-align:left;vertical-align:middle}
+th{background:var(--panel2);color:var(--mu);font-weight:600;cursor:pointer;user-select:none;white-space:nowrap}
+th:hover{color:var(--fg)}
+tr:last-child td{border-bottom:0}
+.act{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.pill{display:inline-block;padding:1px 6px;border-radius:99px;font-size:10.5px;font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd)}
+.pill.f{color:#38bdf8;border-color:#0c4a6e}
+.pill.req{color:#fbbf24;border-color:#78350f}
+.pill.own{color:#d8b4fe;border-color:#6b21a8}
+.pill.st{color:var(--ac);border-color:#115e59}
+.pill.y{color:#86efac;border-color:#166534}
+.pill.n{color:#fca5a5;border-color:#7f1d1d}
+.empty{padding:26px;text-align:center;color:var(--mu)}
+.bar-row{display:grid;grid-template-columns:130px 1fr 70px;gap:8px;align-items:center;margin:5px 0;font-size:12px}
+.bar-track{background:var(--bg);border-radius:4px;height:14px;overflow:hidden;border:1px solid var(--bd)}
+.bar-fill{background:linear-gradient(90deg,var(--ac2),var(--ac));height:100%}
+.console{margin-top:12px;border:1px solid var(--bd);border-radius:8px;background:#0a0e14;overflow:hidden}
+.console-hd{display:flex;justify-content:space-between;align-items:center;padding:5px 10px;background:var(--panel);border-bottom:1px solid var(--bd);font-size:11px;color:var(--mu)}
+.console pre{margin:0;padding:8px 10px;max-height:160px;overflow:auto;font:11.5px/1.45 var(--mono);white-space:pre-wrap;word-break:break-word}
+.code-view{background:#0a0e14;border:1px solid var(--bd);border-radius:8px;padding:12px;overflow:auto;font:12px/1.5 var(--mono);white-space:pre;margin:0}
+.card{background:var(--panel);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:10px}
+.card h3{margin:0 0 8px;font-size:14px;display:flex;align-items:center;gap:8px}
+.fl-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:3px 0;border-bottom:1px dashed #242c38;font-size:12px}
+.fl-row:last-child{border-bottom:0}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal-bg.on{display:flex}
+.modal{background:var(--panel);border:1px solid var(--bd);border-radius:10px;width:100%;max-width:460px;max-height:90vh;overflow:auto;padding:16px}
+.modal h3{margin:0 0 12px;font-size:15px}
+.fg{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.fg label{font-size:12px;color:var(--mu)}
+.fg input,.fg select{padding:6px 8px;width:100%}
+.fg input[type=checkbox]{width:auto}
+.modal-err{background:#2a1217;border:1px solid #7f1d1d;color:#fca5a5;padding:8px 10px;border-radius:6px;font-size:12px;margin-bottom:10px;display:none}
+.modal-ft{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.toast{position:fixed;bottom:16px;right:16px;background:var(--panel2);border:1px solid var(--ac);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:12px;z-index:99;display:none;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.toast.err{border-color:var(--err);color:#fca5a5}
+.mu{color:var(--mu)}
+.mono{font-family:var(--mono)}
+.ok-c{color:var(--ok)}.err-c{color:var(--err)}.warn-c{color:var(--warn)}
+.loading{padding:40px;text-align:center;color:var(--mu)}
+@media(max-width:860px){
+  html,body{overflow:auto;height:auto}
+  .app{height:auto;min-height:100vh}
+  main{grid-template-columns:1fr;grid-template-rows:380px auto}
+  .left{border-right:0;border-bottom:1px solid var(--bd)}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <a class="brand" href="../"><span class="dot"></span>Detoprox</a>
+    <span class="badge" id="verBadge">WASM</span>
+    <select id="tplSel" title="Cargar plantilla"></select>
+    <button class="btn" id="btnFmt" title="Formatear código .dpx">Formatear</button>
+    <button class="btn" id="btnShare" title="Copiar enlace con el código">Compartir</button>
+    <button class="btn" id="btnDlDpx" title="Descargar archivo .dpx">.dpx</button>
+    <button class="btn" id="btnDlTs" title="Descargar cliente TypeScript">client.ts</button>
+    <button class="btn" id="btnDlOa" title="Descargar OpenAPI JSON">openapi.json</button>
+    <span class="sp"></span>
+    <a class="btn" href="../docs/LANGUAGE.html">Docs</a>
+    <a class="btn" href="../">Inicio</a>
+  </header>
+
+  <main>
+    <section class="left">
+      <div class="toolbar">
+        <span class="mu mono" id="cursorPos">Ln 1, Col 1</span>
+        <span class="sp"></span>
+        <button class="btn sm" id="btnReset">Reiniciar datos</button>
+      </div>
+      <textarea id="ed" spellcheck="false" placeholder="Cargando compilador WebAssembly..."></textarea>
+      <div class="diag" id="diag">
+        <span class="msg" id="diagMsg">Inicializando Detoprox WASM en el navegador…</span>
+        <button class="btn sm pri" id="btnFix" style="display:none">Aplicar corrección</button>
+      </div>
+    </section>
+
+    <section class="right">
+      <div class="tabs">
+        <button class="tab on" data-tab="sim">Simulador en vivo</button>
+        <button class="tab" data-tab="design">Diseño</button>
+        <button class="tab" data-tab="openapi">OpenAPI</button>
+        <button class="tab" data-tab="ts">TypeScript</button>
+        <button class="tab" data-tab="prompt">Prompt IA</button>
+      </div>
+      <div class="pane" id="pane"><div class="loading">Cargando módulo WebAssembly…</div></div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-bg" id="modalBg">
+  <div class="modal">
+    <h3 id="modalTitle">Nuevo registro</h3>
+    <div class="modal-err" id="modalErr"></div>
+    <form id="modalForm"></form>
+    <div class="modal-ft">
+      <button type="button" class="btn" id="modalCancel">Cancelar</button>
+      <button type="submit" form="modalForm" class="btn pri">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="dpx_playground.js"></script>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (k === "checked" || k === "disabled" || k === "selected") n[k] = !!v;
+      else n.setAttribute(k, String(v));
+    }
+    for (const k of kids.flat()) {
+      if (k === null || k === undefined || k === false) continue;
+      n.append(k.nodeType ? k : document.createTextNode(String(k)));
+    }
+    return n;
+  };
+
+  let toastTimer = null;
+  function toast(msg, err = false) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast" + (err ? " err" : "");
+    t.style.display = "block";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.style.display = "none"; }, 3000);
+  }
+
+  function b64urlEncode(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function b64urlDecode(str) {
+    const pad = str.length % 4 ? "=".repeat(4 - (str.length % 4)) : "";
+    const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  const S = {
+    api: null,
+    version: "",
+    templates: [],
+    prompt: "",
+    compiled: null,
+    diag: null,
+    tab: "sim",
+    roles: ["admin"],
+    user: "ana",
+    role: "admin",
+    schema: null,
+    me: null,
+    mi: 0,
+    order: "id",
+    desc: true,
+    search: "",
+    filters: {},
+    fltOpen: false,
+    sumOpen: false,
+    sumGroup: "",
+    sumMetric: "",
+    sumData: null,
+    refs: {},
+    lastRows: [],
+    logs: [],
+    editRow: null,
+  };
+
+  function simCall(method, path, opts = {}) {
+    const req = {
+      method,
+      path,
+      query: opts.query || {},
+      body: opts.body,
+      user: S.user || "demo",
+      role: S.role || "admin",
+    };
+    const res = JSON.parse(S.api.simReq(JSON.stringify(req)));
+    S.logs.unshift({ ts: new Date().toLocaleTimeString(), method, path, status: res.status, body: res.body });
+    if (S.logs.length > 25) S.logs.pop();
+    return res;
+  }
+
+  function curModel() {
+    return S.schema && S.schema.models && S.schema.models[S.mi];
+  }
+
+  function can(action, route) {
+    const m = route || (curModel() && curModel().route);
+    if (!m || !S.me || !S.me.can || !S.me.can[m]) return true;
+    return !!S.me.can[m][action];
+  }
+  function canRow(action, row) {
+    if (!can(action)) return false;
+    const m = curModel();
+    const c = m && S.me && S.me.can && S.me.can[m.route];
+    if (c && (c.ownOnly || []).includes(action) && c.ownerField) {
+      return !!(S.me.name && row[c.ownerField] === S.me.name);
+    }
+    return true;
+  }
+  function denyEnter(state) {
+    const m = curModel();
+    const c = m && S.me && S.me.can && S.me.can[m.route];
+    return !!(c && (c.denyEnter || []).includes(state));
+  }
+
+  function updateCursor() {
+    const ed = $("#ed");
+    const before = ed.value.slice(0, ed.selectionStart);
+    const lines = before.split("\n");
+    $("#cursorPos").textContent = `Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`;
+  }
+
+  function renderDiag() {
+    const box = $("#diag");
+    const msg = $("#diagMsg");
+    const fix = $("#btnFix");
+    if (S.diag) {
+      box.className = "diag err";
+      msg.textContent = `Línea ${S.diag.line}:${S.diag.col} — ${S.diag.message}`;
+      if (S.diag.suggestion) {
+        fix.textContent = `Usar "${S.diag.suggestion}"`;
+        fix.style.display = "";
+      } else {
+        fix.style.display = "none";
+      }
+    } else if (S.compiled && S.compiled.ok) {
+      box.className = "diag ok";
+      const n = S.compiled.schema.models.length;
+      msg.textContent = `OK · ${S.compiled.app} (${n} modelo${n === 1 ? "" : "s"}) · compilado localmente en WASM`;
+      fix.style.display = "none";
+    }
+  }
+
+  function applyQuickFix() {
+    if (!S.diag || !S.diag.suggestion) return;
+    const ed = $("#ed");
+    const lines = ed.value.split("\n");
+    const li = S.diag.line - 1;
+    const ci = S.diag.col - 1;
+    if (li < 0 || li >= lines.length) return;
+    const line = lines[li];
+    const m = line.slice(ci).match(/^[A-Za-z0-9_]+/);
+    if (!m) return;
+    lines[li] = line.slice(0, ci) + S.diag.suggestion + line.slice(ci + m[0].length);
+    ed.value = lines.join("\n");
+    compileAndReset(true);
+    toast(`Corregido a '${S.diag.suggestion}'`);
+  }
+
+  function compileAndReset(resetSim = false) {
+    const src = $("#ed").value;
+    const c = JSON.parse(S.api.compile(src));
+    if (!c.ok) {
+      S.diag = c.diagnostics[0];
+      renderDiag();
+      return;
+    }
+    S.diag = null;
+    S.compiled = c;
+    if (resetSim || !S.schema) {
+      const r = JSON.parse(S.api.simReset(src));
+      if (r.ok) {
+        S.schema = r.schema;
+        S.roles = r.roles || ["admin"];
+        if (!S.roles.includes(S.role)) S.role = S.roles[0] || "admin";
+        if (S.mi >= S.schema.models.length) S.mi = 0;
+        S.filters = {};
+        S.sumData = null;
+        S.logs = [];
+      }
+    } else {
+      S.schema = c.schema;
+    }
+    renderDiag();
+    renderPane();
+  }
+
+  function refreshRefs(m) {
+    S.refs = {};
+    if (!m) return;
+    for (const f of m.fields) {
+      if (f.type === "ref" && f.refRoute) {
+        const res = simCall("GET", "/api/" + f.refRoute, { query: { limit: 200, order: "id" } });
+        const tm = S.schema.models.find((x) => x.route === f.refRoute);
+        const lf = tm && tm.fields.find((x) => x.type === "text");
+        const mp = new Map();
+        if (res.status === 200 && res.body.data) {
+          for (const r of res.body.data) {
+            mp.set(r.id, `#${r.id}` + (lf && r[lf.name] ? ` · ${r[lf.name]}` : ""));
+          }
+        }
+        S.refs[f.refRoute] = mp;
+      }
+    }
+  }
+
+  function renderPane() {
+    const pane = $("#pane");
+    if (!S.compiled || !S.compiled.ok) {
+      pane.replaceChildren(el("div", { class: "empty" }, "Corrige el error del archivo .dpx para actualizar la vista previa y el simulador."));
+      return;
+    }
+    if (S.tab === "sim") renderSim(pane);
+    else if (S.tab === "design") renderDesign(pane);
+    else if (S.tab === "openapi") renderCodeTab(pane, JSON.stringify(S.compiled.openapi, null, 2), "openapi.json");
+    else if (S.tab === "ts") renderCodeTab(pane, S.compiled.ts, "client.ts");
+    else if (S.tab === "prompt") renderCodeTab(pane, S.prompt, "PARA_IA.md");
+  }
+
+  function renderCodeTab(pane, txt, fname) {
+    pane.replaceChildren(
+      el("div", { class: "actions-bar" },
+        el("span", { class: "mu mono" }, fname),
+        el("span", { class: "sp" }),
+        el("button", { class: "btn sm", onclick: () => { navigator.clipboard.writeText(txt); toast(`Copiado ${fname}`); } }, "Copiar")
+      ),
+      el("pre", { class: "code-view" }, txt)
+    );
+  }
+
+  function renderDesign(pane) {
+    const cards = S.compiled.schema.models.map((m) => {
+      const rows = m.fields.map((f) => el("div", { class: "fl-row" },
+        el("b", { class: "mono" }, f.name),
+        el("span", { class: "mu mono" }, f.type === "ref" ? `ref ${f.ref}` : f.type === "enum" ? `enum(${(f.values || []).join(", ")})` : f.type),
+        f.computed ? el("span", { class: "pill f" }, `ƒ ${f.expr}`) : null,
+        f.required ? el("span", { class: "pill req" }, "required") : null,
+        f.unique ? el("span", { class: "pill" }, "unique") : null,
+        f.owner ? el("span", { class: "pill own" }, "owner") : null,
+        f.onDelete && f.onDelete !== "restrict" ? el("span", { class: "pill" }, `on_delete ${f.onDelete}`) : null
+      ));
+      const rules = [];
+      if (m.flows && m.flows.length) {
+        for (const fl of m.flows) {
+          rules.push(el("div", { class: "mu", style: "margin-top:6px;font-size:11.5px" },
+            `Flujo ${fl.field}: inicial "${fl.initial}" · ${(fl.guards || []).length} guarda(s) require`
+          ));
+        }
+      }
+      if (m.maxRules && m.maxRules.length) {
+        for (const mr of m.maxRules) {
+          rules.push(el("div", { class: "mu mono", style: "margin-top:4px;font-size:11.5px" },
+            mr.kind === "max_sum" ? `max_sum ${mr.field}, ${mr.limit}` : `max_count ${mr.limit}`
+          ));
+        }
+      }
+      if (m.access && m.access.own && Object.keys(m.access.own).length) {
+        rules.push(el("div", { class: "mu mono", style: "margin-top:4px;font-size:11.5px;color:#d8b4fe" },
+          "own: " + Object.entries(m.access.own).map(([a, rs]) => `${a} [${rs.join(", ")}]`).join(" · ")
+        ));
+      }
+      return el("div", { class: "card" },
+        el("h3", {}, m.name, el("span", { class: "badge" }, `/api/${m.route}`), m.ownerField ? el("span", { class: "pill own" }, `owner: ${m.ownerField}`) : null),
+        ...rows,
+        ...rules
+      );
+    });
+    pane.replaceChildren(...cards);
+  }
+
+  function formatCell(f, v) {
+    if (v === null || v === undefined) return el("span", { class: "mu" }, "—");
+    if (f.type === "ref") {
+      const mp = S.refs[f.refRoute];
+      return mp && mp.get(v) ? mp.get(v) : `#${v}`;
+    }
+    if (f.type === "bool") return el("span", { class: `pill ${v ? "y" : "n"}` }, v ? "Sí" : "No");
+    if (f.type === "enum") {
+      const m = curModel();
+      if (m && (m.flows || []).some((fl) => fl.field === f.name)) return el("span", { class: "pill st" }, String(v));
+    }
+    if (f.type === "decimal") return Number(v).toLocaleString("es", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+    return String(v);
+  }
+
+  function renderSim(pane) {
+    const authOn = S.roles.length > 1;
+    S.me = simCall("GET", "/_me").body;
+    const m = curModel();
+    if (!m) {
+      pane.replaceChildren(el("div", { class: "empty" }, "El archivo .dpx no define modelos."));
+      return;
+    }
+
+    const simBar = el("div", { class: "sim-bar" },
+      el("span", { class: "badge" }, "Simulación en memoria"),
+      authOn ? el("label", {}, "Usuario",
+        el("input", { type: "text", value: S.user, style: "width:100px", onchange: (e) => { S.user = e.target.value.trim() || "demo"; renderSim(pane); } })
+      ) : el("span", { class: "mu" }, "(sin roles declarados)"),
+      authOn ? el("label", {}, "Rol",
+        el("select", { onchange: (e) => { S.role = e.target.value; renderSim(pane); } },
+          S.roles.map((r) => el("option", { value: r, selected: r === S.role }, r))
+        )
+      ) : null,
+      el("span", { class: "sp" }),
+      el("button", { class: "btn sm", onclick: () => {
+        const res = simCall("GET", "/api/_audit");
+        if (res.status !== 200) toast(res.body.error.message, true);
+        else toast(`${res.body.total} evento(s) en consola de auditoría`);
+        renderPane();
+      } }, "Ver auditoría")
+    );
+
+    const mtabs = el("div", { class: "mtabs" },
+      S.schema.models.map((x, idx) => el("button", {
+        class: "mtab" + (idx === S.mi ? " on" : ""),
+        onclick: () => { S.mi = idx; S.order = "id"; S.desc = true; S.filters = {}; S.sumData = null; S.search = ""; renderSim(pane); }
+      }, x.name))
+    );
+
+    const actions = el("div", { class: "actions-bar" },
+      can("create") ? el("button", { class: "btn pri sm", onclick: () => openForm(null) }, "+ Nuevo") : null,
+      el("input", {
+        type: "text", placeholder: "Buscar…", value: S.search, style: "width:150px",
+        oninput: (e) => { S.search = e.target.value; renderSim(pane); }
+      }),
+      el("button", { class: "btn sm", onclick: () => { S.fltOpen = !S.fltOpen; renderSim(pane); } }, "Filtros"),
+      can("read") ? el("button", { class: "btn sm", onclick: () => { S.sumOpen = !S.sumOpen; renderSim(pane); } }, "Resumen") : null,
+      el("button", { class: "btn sm", onclick: () => renderSim(pane) }, "Actualizar")
+    );
+
+    let fltNode = null;
+    if (S.fltOpen) {
+      const fCtrls = m.fields.map((f) => {
+        const flab = f.name + (f.computed ? " (ƒ)" : "");
+        if (f.type === "enum") {
+          return el("label", {}, flab, el("select", {
+            onchange: (e) => { setFilter(f.name, e.target.value); renderSim(pane); }
+          }, el("option", { value: "" }, "(todos)"), (f.values || []).map((v) => el("option", { value: v, selected: S.filters[f.name] === v }, v))));
+        }
+        if (f.type === "bool") {
+          return el("label", {}, flab, el("select", {
+            onchange: (e) => { setFilter(f.name, e.target.value); renderSim(pane); }
+          }, el("option", { value: "" }, "(todos)"), el("option", { value: "true", selected: S.filters[f.name] === "true" }, "Sí"), el("option", { value: "false", selected: S.filters[f.name] === "false" }, "No")));
+        }
+        if (f.type === "int" || f.type === "decimal" || f.type === "date") {
+          return el("label", {}, flab + " ≥", el("input", {
+            type: f.type === "date" ? "date" : "number", style: "width:105px", value: S.filters[f.name + "_gte"] || "",
+            onchange: (e) => { setFilter(f.name + "_gte", e.target.value); renderSim(pane); }
+          }));
+        }
+        return el("label", {}, flab, el("input", {
+          type: "text", style: "width:110px", value: S.filters[f.name] || "",
+          onchange: (e) => { setFilter(f.name, e.target.value); renderSim(pane); }
+        }));
+      });
+      fltNode = el("div", { class: "flt-box" },
+        el("div", { class: "flt-grid" }, ...fCtrls,
+          el("button", { class: "btn sm", onclick: () => { S.filters = {}; renderSim(pane); } }, "Limpiar")
+        )
+      );
+    }
+
+    let sumNode = null;
+    if (S.sumOpen && can("read")) {
+      const grpFields = m.fields.filter((f) => ["enum", "text", "bool", "int", "date", "ref"].includes(f.type));
+      const numFields = m.fields.filter((f) => f.type === "int" || f.type === "decimal");
+      if (!S.sumGroup && grpFields.length) S.sumGroup = grpFields[0].name;
+      if (!S.sumMetric && numFields.length) S.sumMetric = numFields[0].name;
+      const runSum = () => {
+        const q = { ...S.filters };
+        if (S.search) q.search = S.search;
+        if (S.sumGroup) q.group = S.sumGroup;
+        if (S.sumMetric) q.sum = S.sumMetric;
+        const sr = simCall("GET", `/api/${m.route}/summary`, { query: q });
+        if (sr.status === 200) S.sumData = sr.body;
+        else toast(sr.body.error.message, true);
+        renderSim(pane);
+      };
+      let bars = null;
+      if (S.sumData && S.sumData.rows) {
+        const rows = S.sumData.rows;
+        const getVal = (r) => S.sumMetric && r.sum ? Number(r.sum[S.sumMetric] || 0) : r.count;
+        const maxV = Math.max(1, ...rows.map(getVal));
+        bars = rows.length ? el("div", { style: "margin-top:8px" },
+          ...rows.map((r) => el("div", { class: "bar-row" },
+            el("span", { class: "mono" }, r.key === null ? "(vacío)" : String(r.key)),
+            el("div", { class: "bar-track" }, el("div", { class: "bar-fill", style: `width:${(getVal(r) / maxV) * 100}%` })),
+            el("span", { class: "mono", style: "text-align:right" }, S.sumMetric ? String(getVal(r)) : `${r.count} reg`)
+          )),
+          el("div", { class: "mu mono", style: "margin-top:6px;font-size:11px" },
+            `Total: ${S.sumData.total.count} registro(s)` + (S.sumMetric && S.sumData.total.sum ? ` · suma(${S.sumMetric}) = ${S.sumData.total.sum[S.sumMetric]}` : "")
+          )
+        ) : el("div", { class: "mu", style: "margin-top:6px" }, "Sin datos para resumir.");
+      }
+      sumNode = el("div", { class: "sum-box" },
+        el("div", { class: "flt-grid" },
+          el("label", {}, "Agrupar por", el("select", { onchange: (e) => { S.sumGroup = e.target.value; } },
+            el("option", { value: "" }, "(total global)"),
+            grpFields.map((f) => el("option", { value: f.name, selected: f.name === S.sumGroup }, f.name + (f.computed ? " (ƒ)" : "")))
+          )),
+          numFields.length ? el("label", {}, "Sumar", el("select", { onchange: (e) => { S.sumMetric = e.target.value; } },
+            el("option", { value: "" }, "(solo conteo)"),
+            numFields.map((f) => el("option", { value: f.name, selected: f.name === S.sumMetric }, f.name + (f.computed ? " (ƒ)" : "")))
+          )) : null,
+          el("button", { class: "btn pri sm", onclick: runSum }, "Calcular")
+        ),
+        bars
+      );
+    }
+
+    let tblNode;
+    if (!can("read")) {
+      tblNode = el("div", { class: "tbl-wrap" }, el("div", { class: "empty" }, `El rol "${S.role}" no tiene permiso read en ${m.route}.`));
+    } else {
+      refreshRefs(m);
+      const q = { ...S.filters, order: (S.desc ? "-" : "") + S.order, limit: 100 };
+      if (S.search) q.search = S.search;
+      const listRes = simCall("GET", `/api/${m.route}`, { query: q });
+      const cols = [{ name: "id", type: "int" }, ...m.fields];
+      const rows = (listRes.status === 200 && listRes.body.data) ? listRes.body.data : [];
+      S.lastRows = rows;
+      tblNode = el("div", { class: "tbl-wrap" },
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            cols.map((c) => el("th", {
+              title: c.computed ? `Calculado: ${c.expr}` : "",
+              onclick: () => { if (S.order === c.name) S.desc = !S.desc; else { S.order = c.name; S.desc = false; } renderSim(pane); }
+            }, c.name + (c.computed ? " ƒ" : "") + (S.order === c.name ? (S.desc ? " ▼" : " ▲") : ""))),
+            el("th", {})
+          )),
+          el("tbody", {}, rows.map((r) => {
+            const trBtns = canRow("update", r)
+              ? (m.flows || []).flatMap((fl) => (fl.next[r[fl.field]] || []).filter((to) => !denyEnter(to)).map((to) =>
+                el("button", { class: "btn sm", style: "border-color:#115e59;color:var(--ac)", onclick: () => doTransition(r, fl.field, to) }, `→ ${to}`)
+              ))
+              : [];
+            return el("tr", {},
+              cols.map((c) => el("td", {}, formatCell(c, r[c.name]))),
+              el("td", {}, el("div", { class: "act" },
+                ...trBtns,
+                canRow("update", r) ? el("button", { class: "btn sm", onclick: () => openForm(r) }, "Editar") : null,
+                canRow("delete", r) ? el("button", { class: "btn sm dn", onclick: () => doDelete(r) }, "Borrar") : null
+              ))
+            );
+          }))
+        ),
+        rows.length ? null : el("div", { class: "empty" }, listRes.status === 200 ? "Sin registros aún. Pulsa “+ Nuevo” para crear uno." : (listRes.body.error && listRes.body.error.message) || "Error")
+      );
+    }
+
+    const consoleNode = el("div", { class: "console" },
+      el("div", { class: "console-hd" },
+        el("span", {}, `Consola HTTP simulada (${S.logs.length} última${S.logs.length === 1 ? "" : "s"})`),
+        el("button", { class: "btn sm", onclick: () => { S.logs = []; renderSim(pane); } }, "Limpiar")
+      ),
+      el("pre", {}, S.logs.slice(0, 6).map((l) => `${l.ts}  ${l.method} ${l.path} → ${l.status}\n${l.body !== null ? JSON.stringify(l.body) : "(sin cuerpo)"}`).join("\n\n") || "Las peticiones al simulador aparecerán aquí.")
+    );
+
+    pane.replaceChildren(simBar, mtabs, actions, fltNode || "", sumNode || "", tblNode, consoleNode);
+  }
+
+  function setFilter(k, v) {
+    if (v === "" || v === null || v === undefined) delete S.filters[k];
+    else S.filters[k] = v;
+  }
+
+  function doTransition(row, field, to) {
+    const m = curModel();
+    const res = simCall("PUT", `/api/${m.route}/${row.id}`, { body: { [field]: to } });
+    if (res.status === 200) toast(`Pasó a ${to}`);
+    else toast((res.body.error.details && res.body.error.details[0] && res.body.error.details[0].message) || res.body.error.message, true);
+    renderPane();
+  }
+
+  function doDelete(row) {
+    const m = curModel();
+    const res = simCall("DELETE", `/api/${m.route}/${row.id}`);
+    if (res.status === 204) toast(`Eliminado #${row.id}`);
+    else toast(res.body.error.message, true);
+    renderPane();
+  }
+
+  function openForm(row) {
+    S.editRow = row;
+    const m = curModel();
+    $("#modalTitle").textContent = row ? `Editar ${m.name} #${row.id}` : `Nuevo ${m.name}`;
+    const err = $("#modalErr");
+    err.style.display = "none";
+    err.textContent = "";
+    const form = $("#modalForm");
+    form.replaceChildren();
+    for (const f of m.fields) {
+      if (f.computed) continue;
+      const val = row ? row[f.name] : (f.default !== undefined && f.default !== null ? f.default : "");
+      const disabled = !!(f.owner && S.roles.length > 1 && S.role !== "admin");
+      let input;
+      if (f.type === "enum") {
+        input = el("select", { name: f.name, disabled },
+          el("option", { value: "" }, "(sin valor)"),
+          (f.values || []).map((v) => el("option", { value: v, selected: String(val) === v }, v))
+        );
+      } else if (f.type === "ref") {
+        const mp = S.refs[f.refRoute] || new Map();
+        input = el("select", { name: f.name, disabled },
+          el("option", { value: "" }, "(ninguno)"),
+          [...mp.entries()].map(([rid, lab]) => el("option", { value: String(rid), selected: String(val) === String(rid) }, lab))
+        );
+      } else if (f.type === "bool") {
+        input = el("input", { type: "checkbox", name: f.name, checked: !!val, disabled });
+      } else {
+        const tp = f.type === "int" || f.type === "decimal" ? "number" : f.type === "date" ? "date" : f.type === "datetime" ? "datetime-local" : "text";
+        input = el("input", {
+          type: tp, name: f.name, value: val === null || val === undefined ? "" : val,
+          step: f.type === "decimal" ? "any" : null,
+          placeholder: disabled ? `(auto: ${S.user})` : "",
+          disabled
+        });
+      }
+      const hint = [f.required ? "obligatorio" : "", f.owner ? "propietario" : "", disabled ? "autoasignado" : ""].filter(Boolean).join(" · ");
+      form.append(el("div", { class: "fg" }, el("label", {}, f.name + (hint ? ` (${hint})` : "")), input));
+    }
+    $("#modalBg").classList.add("on");
+  }
+
+  function closeForm() { $("#modalBg").classList.remove("on"); }
+
+  $("#modalCancel").addEventListener("click", closeForm);
+  $("#modalBg").addEventListener("click", (e) => { if (e.target === $("#modalBg")) closeForm(); });
+
+  $("#modalForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const m = curModel();
+    const payload = {};
+    for (const f of m.fields) {
+      if (f.computed) continue;
+      const inp = e.target.elements[f.name];
+      if (!inp || inp.disabled) continue;
+      if (f.type === "bool") payload[f.name] = inp.checked;
+      else if (inp.value === "") payload[f.name] = null;
+      else if (f.type === "int" || f.type === "ref") payload[f.name] = parseInt(inp.value, 10);
+      else if (f.type === "decimal") payload[f.name] = parseFloat(inp.value);
+      else payload[f.name] = inp.value;
+    }
+    const res = S.editRow
+      ? simCall("PUT", `/api/${m.route}/${S.editRow.id}`, { body: payload })
+      : simCall("POST", `/api/${m.route}`, { body: payload });
+    if (res.status >= 200 && res.status < 300) {
+      closeForm();
+      toast(S.editRow ? "Actualizado" : "Creado");
+      renderPane();
+    } else {
+      const msg = (res.body.error.details && res.body.error.details.map((d) => (d.field ? `${d.field}: ` : "") + d.message).join(" · ")) || res.body.error.message;
+      const err = $("#modalErr");
+      err.textContent = msg;
+      err.style.display = "block";
+    }
+  });
+
+  function downloadFile(name, content, type = "text/plain;charset=utf-8") {
+    const a = el("a", { href: URL.createObjectURL(new Blob([content], { type })), download: name });
+    document.body.append(a); a.click(); a.remove();
+  }
+
+  document.querySelectorAll(".tab").forEach((b) => {
+    b.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((x) => x.classList.remove("on"));
+      b.classList.add("on");
+      S.tab = b.dataset.tab;
+      renderPane();
+    });
+  });
+
+  $("#btnFmt").addEventListener("click", () => {
+    if (!S.compiled || !S.compiled.ok) return toast("Corrige primero el error para formatear", true);
+    $("#ed").value = S.compiled.formatted;
+    compileAndReset(false);
+    toast("Código formateado");
+  });
+  $("#btnShare").addEventListener("click", () => {
+    const url = location.origin + location.pathname + "#code=" + b64urlEncode($("#ed").value);
+    history.replaceState(null, "", url);
+    navigator.clipboard?.writeText(url).then(() => toast("Enlace copiado al portapapeles"), () => toast("Enlace actualizado en la barra de direcciones"));
+  });
+  $("#btnDlDpx").addEventListener("click", () => downloadFile(`${(S.compiled && S.compiled.app || "app").toLowerCase()}.dpx`, $("#ed").value));
+  $("#btnDlTs").addEventListener("click", () => S.compiled && S.compiled.ok && downloadFile("client.ts", S.compiled.ts));
+  $("#btnDlOa").addEventListener("click", () => S.compiled && S.compiled.ok && downloadFile("openapi.json", JSON.stringify(S.compiled.openapi, null, 2), "application/json"));
+  $("#btnReset").addEventListener("click", () => { compileAndReset(true); toast("Base de datos simulada reiniciada"); });
+  $("#btnFix").addEventListener("click", applyQuickFix);
+
+  $("#tplSel").addEventListener("change", (e) => {
+    const t = S.templates.find((x) => x.name === e.target.value);
+    if (t) { $("#ed").value = t.body; compileAndReset(true); }
+  });
+
+  let debTimer = null;
+  $("#ed").addEventListener("input", () => {
+    updateCursor();
+    clearTimeout(debTimer);
+    debTimer = setTimeout(() => compileAndReset(false), 260);
+  });
+  $("#ed").addEventListener("click", updateCursor);
+  $("#ed").addEventListener("keyup", updateCursor);
+  $("#ed").addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const ed = e.target;
+      const st = ed.selectionStart, en = ed.selectionEnd;
+      ed.value = ed.value.slice(0, st) + "  " + ed.value.slice(en);
+      ed.selectionStart = ed.selectionEnd = st + 2;
+    }
+  });
+
+  async function boot() {
+    try {
+      const mod = await createDetoproxWasm();
+      S.api = {
+        version: mod.cwrap("dpx_wasm_version", "string", []),
+        templates: mod.cwrap("dpx_wasm_templates", "string", []),
+        compile: mod.cwrap("dpx_wasm_compile", "string", ["string"]),
+        simReset: mod.cwrap("dpx_wasm_sim_reset", "string", ["string"]),
+        simReq: mod.cwrap("dpx_wasm_sim_request", "string", ["string"]),
+      };
+      S.version = S.api.version();
+      $("#verBadge").textContent = `v${S.version} · WASM`;
+      const tpl = JSON.parse(S.api.templates());
+      S.templates = tpl.templates;
+      S.prompt = tpl.prompt;
+      const sel = $("#tplSel");
+      for (const t of S.templates) sel.append(el("option", { value: t.name }, `Plantilla: ${t.name}`));
+
+      let initialCode = null;
+      if (location.hash.startsWith("#code=")) {
+        try { initialCode = b64urlDecode(location.hash.slice(6)); } catch (_) { toast("Enlace #code inválido; cargando plantilla por defecto", true); }
+      }
+      if (!initialCode) {
+        const def = S.templates.find((x) => x.name === "crm_v12") || S.templates[0];
+        initialCode = def.body;
+        sel.value = def.name;
+      }
+      $("#ed").value = initialCode;
+      compileAndReset(true);
+    } catch (e) {
+      $("#diag").className = "diag err";
+      $("#diagMsg").textContent = "No se pudo cargar dpx_playground.wasm. Ábrelo desde GitHub Pages o un servidor HTTP local.";
+      $("#pane").replaceChildren(el("div", { class: "empty" }, String(e)));
+    }
+  }
+  boot();
+})();
+</script>
+</body>
+</html>

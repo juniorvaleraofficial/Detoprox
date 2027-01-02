@@ -42,9 +42,25 @@ docker compose exec detoprox dpx users add ana /data/app.dpx --role recepcion --
    ```
 4. Configura Nginx usando `deploy/nginx.conf` (ajusta `server_name` y rutas SSL).
 
-## Opción 3: Windows nativo
+## Opción 3: Instaladores de 1 comando, Homebrew, winget y Windows nativo
 
-Descarga `dpx-v1.0.0-Windows-x86_64.zip` desde Releases o compila con MSYS2 (terminal «MSYS2 UCRT64»):
+**Linux / macOS (1 comando, con verificación SHA-256):**
+
+```bash
+curl -fsSL https://juniorvaleraofficial.github.io/Detoprox/install.sh | sh
+```
+
+**Windows (PowerShell, con verificación SHA-256 y copia automática de DLLs UCRT64):**
+
+```powershell
+irm https://juniorvaleraofficial.github.io/Detoprox/install.ps1 | iex
+```
+
+**Homebrew / winget:** cada Release adjunta `detoprox.rb` y los 4 manifiestos YAML de winget (`JuniorValera.Detoprox*.yaml`), también mantenidos en `packaging/`.
+
+**Compilación manual en Windows nativo (MSYS2 «UCRT64»):**
+
+Descarga `dpx-v1.3.0-Windows-x86_64.zip` desde Releases o compila con MSYS2:
 
 ```bash
 pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sqlite3

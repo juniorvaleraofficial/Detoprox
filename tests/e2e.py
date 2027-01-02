@@ -1237,7 +1237,83 @@ model Linea {
     check("v1.2.0 client.ts expone ownerField/ownOnly en Me y owner opcional en Input", c == 200 and "ownerField?: string | null" in tsc and "ownOnly?: string[]" in tsc and "owner_u?: string | null;" in tsc and "owner_u?: string;" in tsc)
     # Limpieza v1.2.0
     proc12.terminate(); proc12.wait(3)
-    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir, v12bdir, v10dir): shutil.rmtree(d_, ignore_errors=True)
+
+    # =================== v1.3.0: packaging, build_site e install.sh offline ===================
+    print("-- v1.3.0: manifiestos Homebrew/winget, sitio estático e install.sh")
+    v13dir = tempfile.mkdtemp()
+    # 1. scripts/gen_packaging.py
+    pkg_out = os.path.join(v13dir, "pkg")
+    sha_l = "a" * 64
+    sha_m = "b" * 64
+    sha_w = "c" * 64
+    rg = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gen_packaging.py"),
+                         "--version", "1.3.0", "--sha-linux", sha_l, "--sha-macos", sha_m, "--sha-windows", sha_w,
+                         "--out-dir", pkg_out], capture_output=True, text=True)
+    rb_p = os.path.join(pkg_out, "homebrew", "detoprox.rb")
+    wg_v = os.path.join(pkg_out, "winget", "JuniorValera.Detoprox.yaml")
+    wg_i = os.path.join(pkg_out, "winget", "JuniorValera.Detoprox.installer.yaml")
+    wg_es = os.path.join(pkg_out, "winget", "JuniorValera.Detoprox.locale.es-ES.yaml")
+    wg_en = os.path.join(pkg_out, "winget", "JuniorValera.Detoprox.locale.en-US.yaml")
+    check("v1.3.0 gen_packaging.py crea fórmula Homebrew y 4 YAML winget",
+          rg.returncode == 0 and all(os.path.exists(x) for x in (rb_p, wg_v, wg_i, wg_es, wg_en)), rg.stdout + rg.stderr)
+    rb_txt = open(rb_p, encoding="utf-8").read()
+    wgi_txt = open(wg_i, encoding="utf-8").read()
+    check("v1.3.0 fórmula Homebrew contiene URLs y SHA-256",
+          'version "1.3.0"' in rb_txt and sha_l in rb_txt and sha_m in rb_txt, rb_txt)
+    check("v1.3.0 manifiesto winget 1.6.0 usa zip portable y SHA-256 en mayúsculas",
+          "ManifestVersion: 1.6.0" in wgi_txt and "InstallerType: zip" in wgi_txt and
+          "NestedInstallerType: portable" in wgi_txt and "PortableCommandAlias: dpx" in wgi_txt and
+          f"InstallerSha256: {sha_w.upper()}" in wgi_txt, wgi_txt)
+    # 2. scripts/build_site.py (--allow-missing-wasm para CI sin Emscripten)
+    site_out = os.path.join(v13dir, "site")
+    rs = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_site.py"),
+                         "--out", site_out, "--allow-missing-wasm"], capture_output=True, text=True)
+    needed = (".nojekyll", "index.html", "install.sh", "install.ps1",
+              os.path.join("playground", "index.html"), os.path.join("docs", "LANGUAGE.html"),
+              os.path.join("docs", "README.html"))
+    check("v1.3.0 build_site.py genera estructura completa",
+          rs.returncode == 0 and all(os.path.exists(os.path.join(site_out, p)) for p in needed), rs.stdout + rs.stderr)
+    lang_html = open(os.path.join(site_out, "docs", "LANGUAGE.html"), encoding="utf-8").read()
+    readme_html = open(os.path.join(site_out, "docs", "README.html"), encoding="utf-8").read()
+    check("v1.3.0 docs incluyen botón Abrir en Playground en bloques .dpx",
+          "Abrir en Playground" in lang_html or "Abrir en Playground" in readme_html)
+    # 3. packaging/install.sh offline (POSIX: Linux y macOS)
+    if os.name != "nt":
+        import hashlib, platform, tarfile
+        os_tag = "macOS" if platform.system() == "Darwin" else "Linux"
+        mach = platform.machine().lower()
+        arch_tag = "arm64" if mach in ("arm64", "aarch64") else "x86_64"
+        repo_dir = os.path.join(v13dir, "mirror")
+        pkg_name = f"dpx-v1.3.0-{os_tag}-{arch_tag}"
+        stage_dir = os.path.join(v13dir, pkg_name)
+        os.makedirs(repo_dir, exist_ok=True)
+        os.makedirs(stage_dir, exist_ok=True)
+        shutil.copy2(DPX, os.path.join(stage_dir, "dpx"))
+        tgz = os.path.join(repo_dir, pkg_name + ".tar.gz")
+        with tarfile.open(tgz, "w:gz") as tf:
+            tf.add(stage_dir, arcname=pkg_name)
+        digest = hashlib.sha256(open(tgz, "rb").read()).hexdigest()
+        sha_path = tgz + ".sha256"
+        open(sha_path, "w", encoding="utf-8").write(f"{digest}  {pkg_name}.tar.gz\n")
+        inst_dest = os.path.join(v13dir, "bin")
+        env_i = dict(os.environ, DPX_VERSION="1.3.0", DPX_INSTALL_DIR=inst_dest,
+                     DPX_RELEASE_BASE_URL="file://" + repo_dir)
+        ri_ok = subprocess.run(["sh", os.path.join(ROOT, "packaging", "install.sh")],
+                               env=env_i, capture_output=True, text=True)
+        check("v1.3.0 install.sh offline instala con SHA-256 válido",
+              ri_ok.returncode == 0 and os.path.exists(os.path.join(inst_dest, "dpx")) and "dpx 1.3.0" in ri_ok.stdout,
+              ri_ok.stdout + ri_ok.stderr)
+        # Hash alterado -> debe fallar con código != 0
+        open(sha_path, "w", encoding="utf-8").write("0" * 64 + f"  {pkg_name}.tar.gz\n")
+        inst_dest2 = os.path.join(v13dir, "bin2")
+        env_bad = dict(env_i, DPX_INSTALL_DIR=inst_dest2)
+        ri_bad = subprocess.run(["sh", os.path.join(ROOT, "packaging", "install.sh")],
+                                env=env_bad, capture_output=True, text=True)
+        check("v1.3.0 install.sh rechaza SHA-256 alterado (código != 0)",
+              ri_bad.returncode != 0 and not os.path.exists(os.path.join(inst_dest2, "dpx")),
+              ri_bad.stdout + ri_bad.stderr)
+
+    for d_ in (ldir, mdir, sdir, stdir, cdir, bdir, pdir, v11dir, v12dir, v12bdir, v13dir, v10dir): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (hdir, d2, d3): shutil.rmtree(d_, ignore_errors=True)
     for d_ in (rdir, adir, fdir): shutil.rmtree(d_, ignore_errors=True)
     shutil.rmtree(tdir, ignore_errors=True)
