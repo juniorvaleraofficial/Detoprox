@@ -14,9 +14,12 @@
 | **1.2.0** | Permisos por registro (`owner` / `own`), condiciones en flujos (`on ... require`), reglas agregadas (`max_count`, `max_sum`) y funciones entre modelos (`child_count`, `child_sum`), índices automáticos en `ref` | ✅ |
 | **1.3.0** | Módulo WebAssembly con simulador en memoria (`wasm/`), sitio estático de docs + Playground en GitHub Pages (`site/`, `scripts/build_site.py`, `pages.yml`), instaladores de 1 comando (`install.sh`, `install.ps1`) y manifiestos Homebrew/winget (`scripts/gen_packaging.py`) | ✅ |
 
-## Siguientes pasos (1.x)
+## Siguientes pasos (`v1.4` → `v2.0`)
 
-- Exportación nativa a PDF desde plantillas de reporte e integraciones de avisos (correo / webhooks).
-- PostgreSQL / réplicas opcionales para cargas de alta concurrencia.
-- Publicación de la extensión VS Code en Marketplace y Open VSX, y envío de manifiestos a `homebrew-core` y `winget-pkgs`.
-- Verificación continua de uso real con equipos externos y estabilidad semántica `1.x`.
+El análisis comparativo, los principios de enfoque y el detalle de cada fase están guardados en [ESTRATEGIA.md](ESTRATEGIA.md):
+
+1. **Etapa 0 (validación real sobre `v1.3.0`):** pruebas locales C → A → B, despliegue de 2–3 casos reales en VPS con HTTPS y observación con usuarios reales (ritmo `70 / 30`).
+2. **Fase D (`v1.4.0`):** webhooks salientes transaccionales (*outbox* HMAC-SHA256), archivos adjuntos (`file`) integrados con `dpx backup` e imagen Docker oficial en `ghcr.io`.
+3. **Fase E (`v1.5.0`):** `dpx migrate` con vista previa para datos vivos, *fuzzing* (LibFuzzer) en parsers/HTTP, logs JSON y benchmarks públicos.
+4. **Fase F (`v1.6.0`):** VS Code Marketplace / Open VSX, Tap Homebrew, `microsoft/winget-pkgs`, dominio propio, documentación espejo en inglés y reportes PDF.
+5. **Fase G (`v2.0.0`):** adaptador PostgreSQL opcional bajo demanda real (manteniendo SQLite WAL por defecto).
